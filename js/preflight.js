@@ -119,6 +119,7 @@ export class Preflight {
     const stalled = T._lastFrameWall && performance.now() - T._lastFrameWall > 2000;
     if (!T.running || T.lastError) add('cam', 'bad', 'Cámara', T.lastError || 'La cámara no está funcionando', 'No puedo usar la cámara.');
     else if (stalled) add('cam', 'bad', 'Cámara', 'No llegan imágenes. Reintentando…', 'La cámara no envía imagen. La reinicio.');
+    else if (T.black) add('cam', 'bad', 'Cámara', 'La cámara da imagen NEGRA (no es falta de luz). Probando otro modo de cámara…', 'La cámara no da imagen. Pruebo otro modo.');
     else if (fps < 2) add('cam', 'wait', 'Cámara', 'Midiendo fotogramas…');
     else {
       const k = KIND_LABEL[kind] || 'Cámara';
@@ -133,7 +134,8 @@ export class Preflight {
     if (bL && bL.contrast >= 45 && fps >= 50) add('light', 'ok', 'Luz', 'La bola se ve nítida');
     else if (bL && bL.contrast >= 45) add('light', 'warn', 'Luz', 'La bola se ve, pero más luz subiría los fotogramas', null);
     else if (bL && bL.contrast >= 22) add('light', 'warn', 'Luz', 'La bola se ve con poco contraste: más luz sobre la bola', 'La bola se ve con poca luz. Ilumínala un poco más.');
-    else if (L < 18) add('light', 'bad', 'Luz', 'La imagen está casi negra', 'Está muy oscuro. Necesito más luz.');
+    else if (T.black) add('light', 'wait', 'Luz', 'Sin imagen todavía');
+    else if (L < 12) add('light', 'bad', 'Luz', 'La imagen está muy oscura', 'Está muy oscuro. Necesito más luz.');
     else add('light', 'ok', 'Luz', `Imagen correcta (${Math.round(L)})`);
     // 3. nivel
     if (!this.level) add('level', 'warn', 'Nivel', this.needMotionTap ? 'Toca la imagen para activar el nivel' : 'Sin datos del sensor de movimiento');

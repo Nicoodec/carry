@@ -39,7 +39,7 @@ export function renderDiag(el, nav) {
       `Montaje: ${KIND_LABEL[rig.kind] || '-'} (${rig.label || '-'}) · fps guardados ${rig.fps || '-'} · ${rig.width || '?'}x${rig.height || '?'} · marca ${rig.ballZone ? 'sí' : 'no'} · referencia ${rig.bgRef ? 'sí' : 'no'}`,
       `Cámara: ${T?.camLabelRaw || '-'} · config ${T?.config || '-'} · ajustes ${s.width || '?'}x${s.height || '?'} @${s.frameRate ? Math.round(s.frameRate) : '?'} · estado ${T?.track?.readyState || '-'}`,
       `Capacidades: ${T?.caps ? Object.keys(T.caps).join(', ') : '-'}`,
-      `FPS medidos: ${T?.fpsMeas ? T.fpsMeas.toFixed(1) : '-'} · fotogramas ${T?.frameCount || 0} · pantalla encendida: ${T?.awake ? 'sí' : 'no'}`,
+      `Modo: ${T?.config || '-'} · FPS medidos: ${T?.fpsMeas ? T.fpsMeas.toFixed(1) : '-'} · fotogramas ${T?.frameCount || 0} · pantalla encendida: ${T?.awake ? 'sí' : 'no'} · imagen negra: ${T?.black ? 'SÍ' : 'no'} · pista ${T?.track?.muted ? 'silenciada' : 'activa'}`,
       `Imagen: luz media ${T?.stats ? T.stats.meanLuma.toFixed(0) : '-'} · movimiento ${T?.stats ? T.stats.motion.toFixed(1) : '-'} · ruido ${d?.lastNoise ? d.lastNoise.toFixed(1) : '-'} · resolución de trabajo ${T?.canvas.width}x${T?.canvas.height}`,
       `Detector: ${d?.state || '-'} · estable ${d?.stableCount ?? '-'} · radio esperado ${d?.cfg.expR ? d.cfg.expR.toFixed(1) : '-'} · mano ${Settings.data.targetDir}`,
       `Bola: ${b ? `x ${b.x.toFixed(0)} y ${b.y.toFixed(0)} r ${b.r.toFixed(2)} px · contraste ${b.contrast?.toFixed(0)} · fondo ${b.bg ?? '-'} · pico ${b.peak ?? '-'}` : 'no detectada'}`,

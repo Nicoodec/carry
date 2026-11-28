@@ -90,7 +90,8 @@ export class ShotCoach {
     // la luz solo es un problema si la BOLA no se ve bien (un fondo oscuro es bueno)
     const L = T.stats?.meanLuma ?? 100;
     const b = d.ball || d.cand;
-    if (!b && L < 16) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está casi negra', voice: 'Está muy oscuro. Necesito más luz.' };
+    if (T.black) return { level: 'alert', title: 'SIN IMAGEN', detail: 'La cámara da imagen negra: probando otro modo…', voice: 'La cámara no da imagen. Pruebo otro modo.' };
+    if (!b && L < 12) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está muy oscura', voice: 'Está muy oscuro. Necesito más luz.' };
     if (T._lastFrameWall && performance.now() - T._lastFrameWall > 2500) return { level: 'alert', title: 'CÁMARA PARADA', detail: 'Reiniciando la cámara…', voice: 'La cámara se ha parado. La reinicio.' };
     // 3. Bola
     if (!b) return { level: 'none', title: 'COLOCA LA BOLA', detail: zone ? 'En su marca, como en la preparación' : 'Delante de la cámara', voice: zone ? 'Coloca la bola en su marca.' : 'Coloca la bola.' };

@@ -606,92 +606,116 @@ export class LiveTracker {
     const n = e && (e.name || '');
     if (n === 'NotAllowedError' || n === 'SecurityError') return 'Permiso de cámara denegado. Actívalo en Ajustes › Apps › Safari › Cámara › Permitir y vuelve a abrir CARRY.';
     if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No encuentro esa cámara. Pulsa “Elegir cámara” para buscarla otra vez.';
+    if (n === 'BlackFrames') return 'La cámara solo da imagen negra en todos los modos. Cierra CARRY del todo (desliza hacia arriba), ábrela de nuevo y prueba otra vez; si sigue, reinicia el iPhone.';
     if (n === 'NotReadableError' || n === 'AbortError') return 'La cámara está ocupada por otra app (Cámara, FaceTime…). Ciérrala y vuelve a intentarlo.';
     if (!navigator.mediaDevices?.getUserMedia) return 'Este navegador no da acceso a la cámara. Abre CARRY con Safari desde su dirección https.';
     return 'No se pudo abrir la cámara (' + (n || e?.message || 'error') + ').';
   }
 
   // Abre la cámara probando configuraciones de mejor a peor (60 fps es lo que importa)
-  // Con "min" el iPhone mantiene los fps aunque haya poca luz (acorta la exposición:
-  // aún mejor, menos estela). Con solo "ideal" baja a 30 fps en cuanto oscurece.
-  async openWithLadder({ deviceId, facing, height = 1080 }, { try120 = true } = {}) {
-    if (FAKE) return { stream: fakeStream(deviceId), cfg: 'simulada' };
+  // Modos de cámara, de mejor a más compatible. Con "min" el iPhone mantiene los fps aunque
+  // haya poca luz; si un modo da imagen negra o falla, se pasa al siguiente.
+  rungs({ deviceId, facing }) {
     const sel = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing || 'environment' };
-    const W = Math.round(height * 16 / 9);
-    const ladder = [
-      ...(try120 ? [{ ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 90, ideal: 120 }, _n: '720p120' }] : []),
-      { ...sel, width: { ideal: W }, height: { ideal: height }, frameRate: { min: 50, ideal: 60 }, _n: `${height}p60 fijo` },
-      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60 }, _n: '720p60 fijo' },
-      { ...sel, width: { ideal: W }, height: { ideal: height }, frameRate: { ideal: 60 }, _n: `${height}p60` },
-      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 }, _n: '720p60' },
-      { ...sel, frameRate: { ideal: 60 }, _n: '60' },
-      { ...sel, _n: 'básica' },
+    const R = [
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 90, ideal: 120 }, _n: '720p 120 fps', _want: 80 },
+      { ...sel, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { min: 50, ideal: 60 }, _n: '1080p 60 fps fijos', _want: 45 },
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60 }, _n: '720p 60 fps fijos', _want: 45 },
+      { ...sel, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 }, _n: '1080p 60 fps', _want: 0 },
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 }, _n: '720p 60 fps', _want: 0 },
+      { ...sel, _n: 'básico', _want: 0 },
+      { facingMode: facing || 'environment', _n: 'compatible (por orientación)', _want: 0 },
+      { _n: 'cualquier cámara', _want: 0 },
     ];
-    if (deviceId) ladder.push({ facingMode: facing || 'environment' });
-    let lastErr = null;
-    for (const v0 of ladder) {
-      const { _n, ...v } = v0;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: v });
-        this.log('cámara abierta: ' + (_n || 'por orientación'));
-        return { stream, cfg: _n || 'orientación' };
-      } catch (e) {
-        lastErr = e;
-        this.log('no admite ' + (_n || '?') + ': ' + (e.name || '') + ' ' + (e.message || ''));
-        if (e.name === 'NotAllowedError' || e.name === 'SecurityError') break; // sin permiso no hay más que probar
-        await new Promise((r) => setTimeout(r, 150));
-      }
+    return R;
+  }
+
+  // Brillo medio de lo que muestra el vídeo ahora mismo (para detectar imagen negra)
+  videoBrightness() {
+    const v = this.video;
+    if (!v.videoWidth) return -1;
+    const c = (this._bc ||= document.createElement('canvas'));
+    c.width = 32; c.height = 18;
+    const g = (this._bg ||= c.getContext('2d', { willReadFrequently: true }));
+    g.drawImage(v, 0, 0, 32, 18);
+    const d = g.getImageData(0, 0, 32, 18).data;
+    let s = 0, mx = 0;
+    for (let i = 0; i < d.length; i += 4) { const l = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; s += l; if (l > mx) mx = l; }
+    return Math.max(s / (d.length / 4), mx * 0.25);
+  }
+  // Espera a que llegue imagen de verdad (no negra). Devuelve true si la hay.
+  async waitForImage(ms = 1800) {
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (this.videoBrightness() > 3) return true;
     }
-    throw lastErr || new Error('sin cámara');
+    return false;
+  }
+
+  // Abre el primer modo que de verdad dé imagen (y buenos fps)
+  async openVerified({ deviceId, facing }, { from = 0 } = {}) {
+    if (FAKE) { await this.attach(fakeStream(deviceId)); this.config = 'simulada'; return; }
+    const R = this.rungs({ deviceId, facing });
+    const key = (deviceId || facing || 'x');
+    const saved = Settings_rung(key);
+    const order = [];
+    if (saved != null && saved >= from) order.push(saved);
+    for (let i = from; i < R.length; i++) if (!order.includes(i)) order.push(i);
+    let lastErr = null, best = null;
+    for (const i of order) {
+      const { _n, _want, ...v } = R[i];
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: v }); }
+      catch (e) {
+        lastErr = e;
+        this.log('no admite ' + _n + ': ' + (e.name || '') + ' ' + (e.message || ''));
+        if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw e;
+        continue;
+      }
+      await this.attach(stream);
+      const bright = await this.waitForImage();
+      if (!bright) {
+        this.log('imagen negra con ' + _n + ' → siguiente modo');
+        this.releaseStream();
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      const fps = await this.measureFps(800);
+      this.log(`${_n}: ${fps.toFixed(0)} fps con imagen`);
+      if (fps >= _want || _want === 0) { this.config = _n; this.rungIdx = i; Settings_rung(key, i); return; }
+      if (!best || fps > best.fps) best = { i, fps };
+      this.releaseStream();
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    // ningún modo cumplió los fps deseados: usar el mejor que dio imagen
+    if (best) {
+      const { _n, _want, ...v } = R[best.i];
+      void _want;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: v });
+      await this.attach(stream);
+      this.config = _n; this.rungIdx = best.i; Settings_rung(key, best.i);
+      return;
+    }
+    throw lastErr || Object.assign(new Error('La cámara solo da imagen negra'), { name: 'BlackFrames' });
+  }
+
+  releaseStream() {
+    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    try { this.video.srcObject = null; } catch {}
   }
 
   log(msg) {
     const L = (LiveTracker.LOG ||= []);
     L.push(new Date().toLocaleTimeString() + ' ' + msg);
-    while (L.length > 60) L.shift();
+    while (L.length > 80) L.shift();
   }
 
-  async start({ deviceId, facing = 'environment', height = 1080 } = {}) {
+  async start({ deviceId, facing = 'environment' } = {}) {
     this.stop();
-    this.startOpts = { deviceId, facing, height };
-    let { stream, cfg } = await this.openWithLadder({ deviceId, facing, height });
-    await this.attach(stream);
-    this.config = cfg;
-    // 120 fps solo compensa si de verdad llegan más de ~80 fotogramas (si no, mejor 60 con más calidad)
-    if (!FAKE && cfg === '720p120') {
-      const f120 = await this.measureFps(900);
-      this.log(`modo 120 fps → llegan ${f120.toFixed(0)} fps`);
-      if (f120 < 80) {
-        this.stream.getTracks().forEach((t) => t.stop());
-        ({ stream, cfg } = await this.openWithLadder({ deviceId, facing, height }, { try120: false }));
-        await this.attach(stream);
-        this.config = cfg;
-      } else { this.startOpts.mode120 = true; return this.finishStart(); }
-    }
-    // si da menos de 45 fps a 1080p, probar 720p a 60 fps (más fotogramas = mejor lectura)
-    if (!FAKE && height >= 1080) {
-      const fps = await this.measureFps(900);
-      this.log(`${this.config}: ${fps.toFixed(0)} fps medidos`);
-      if (fps && fps < 45) {
-        this.log(`1080p da ${fps.toFixed(0)} fps → pruebo 720p`);
-        const old = this.stream;
-        try {
-          const alt = await this.openWithLadder({ deviceId, facing, height: 720 }, { try120: false });
-          old.getTracks().forEach((t) => t.stop());
-          await this.attach(alt.stream);
-          const fps2 = await this.measureFps(900);
-          this.config = alt.cfg;
-          if (fps2 + 4 < fps) {
-            // peor: volver a la original
-            this.log(`720p da ${fps2.toFixed(0)} fps → vuelvo a 1080p`);
-            const back = await this.openWithLadder({ deviceId, facing, height: 1080 }, { try120: false });
-            this.stream.getTracks().forEach((t) => t.stop());
-            await this.attach(back.stream);
-            this.config = back.cfg;
-          }
-        } catch (e) { this.log('720p falló: ' + (e.name || e.message)); }
-      }
-    }
+    this.startOpts = { deviceId, facing };
+    await this.openVerified({ deviceId, facing });
     return this.finishStart();
   }
   finishStart() {
@@ -700,37 +724,30 @@ export class LiveTracker {
     return this.settings;
   }
 
+  // Engancha el flujo al vídeo. NO se tocan ajustes de la cámara ya abierta
+  // (en iPhone eso puede dejar la imagen negra o congelada).
   async attach(stream) {
+    const v = this.video;
     this.stream = stream;
     const track = stream.getVideoTracks()[0];
     this.track = track;
-    try {
-      const caps = track.getCapabilities ? track.getCapabilities() : {};
-      this.caps = caps;
-      if (caps.frameRate && caps.frameRate.max >= 50) {
-        const target = Math.min(caps.frameRate.max, (track.getSettings?.().frameRate || 0) > 80 ? 120 : 60);
-        await track.applyConstraints({ frameRate: { min: Math.min(50, target), ideal: target } }).catch(() => track.applyConstraints({ frameRate: { ideal: target } }).catch(() => {}));
-      }
-      // enfoque y exposición continuos si el navegador lo permite
-      const adv = {};
-      if (caps.focusMode?.includes?.('continuous')) adv.focusMode = 'continuous';
-      if (caps.exposureMode?.includes?.('continuous')) adv.exposureMode = 'continuous';
-      if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] }).catch(() => {});
-    } catch {}
+    try { this.caps = track.getCapabilities ? track.getCapabilities() : {}; } catch { this.caps = {}; }
     this.settings = track.getSettings ? track.getSettings() : {};
     this.camLabelRaw = track.label;
-    const v = this.video;
-    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+    v.muted = true; v.playsInline = true; v.autoplay = true;
+    v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.setAttribute('autoplay', '');
+    try { v.srcObject = null; } catch {}
     v.srcObject = stream;
     try { await v.play(); } catch (e) { this.log('play() ' + e.name); }
-    // esperar a tener dimensiones
     for (let i = 0; i < 40 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 50));
     this.running = true;
-    this.fpsMeas = 0; this._last = 0;
+    this.fpsMeas = 0; this._last = 0; this._blackSince = 0;
     this._tsrc = null; this._tprobe = null; this._tcount = 0;
     if (this.detector.ring) this.detector.ring.length = 0;
     this.loop();
     track.onended = () => { this.log('la cámara se ha cortado'); this.recover(); };
+    track.onmute = () => { this.log('la cámara se ha silenciado (iOS)'); };
+    track.onunmute = () => { this.log('la cámara vuelve'); };
   }
 
   // Reloj de cada fotograma: el momento de captura si existe; si no, mediaTime solo si
@@ -815,19 +832,23 @@ export class LiveTracker {
       }
     } catch (e) { this.awake = false; this.log('wakeLock ' + (e.name || e.message)); }
   }
-  async recover() {
+  async recover({ next = false } = {}) {
     if (this._recovering || this.running === 'stopped') return;
     this._recovering = true;
     try {
-      this.log('reiniciando cámara…');
+      this.log(next ? 'imagen negra: pruebo un modo más compatible…' : 'reiniciando cámara…');
       const o = this.startOpts || {};
-      if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
-      const { stream } = await this.openWithLadder(o, { try120: !!o.mode120 });
-      await this.attach(stream);
+      this.releaseStream();
+      await new Promise((r) => setTimeout(r, 300));
+      const from = next ? Math.min((this.rungIdx ?? 0) + 1, 7) : (this.rungIdx ?? 0);
+      if (next) Settings_rung(o.deviceId || o.facing || 'x', null);
+      await this.openVerified(o, { from });
+      this.lastError = null;
       this.detector.state = this.detector.state === 'ready' ? 'searching' : this.detector.state;
       this.onRecover && this.onRecover();
     } catch (e) { this.lastError = LiveTracker.explain(e); this.log('no se pudo reiniciar: ' + (e.name || e.message)); }
     this._recovering = false;
+    this._blackSince = 0;
   }
 
   stop() {
@@ -901,6 +922,11 @@ export class LiveTracker {
       for (let i = 0; i < luma.length; i += 97) { sum += luma[i]; if (prev && prev.length === luma.length) mot += Math.abs(luma[i] - prev[i]); n++; }
       this.stats = { meanLuma: sum / n, motion: prev ? mot / n : 0 };
       this._prevLuma = luma;
+      this.black = this.stats.meanLuma < 3;
+      if (this.black && !FAKE) {
+        this._blackSince ||= performance.now();
+        if (performance.now() - this._blackSince > 2500 && !this._recovering) { this._blackSince = performance.now() + 4000; this.recover({ next: true }); }
+      } else this._blackSince = 0;
     }
     // color: para comprobar que la bola es blanca y para la repetición
     frame.rgba = img;
@@ -911,6 +937,8 @@ export class LiveTracker {
     }
     this._last = t;
     this.frameCount++;
+    // imagen negra: no analizar (la bola "desaparecería" y se tomaría por un golpe)
+    if (this.black && !FAKE) { this.onUpdate({ state: this.detector.state, black: true, fps: this.fpsMeas, w, h, scale }); return; }
     const res = this.detector.push(frame);
     res.fps = this.fpsMeas;
     res.w = w; res.h = h; res.scale = scale;
@@ -1093,4 +1121,15 @@ if (typeof window !== 'undefined') {
   const wake = () => { for (const t of LiveTracker.ACTIVE) if (t.running === true && !t.awake) t.keepAwake(); };
   document.addEventListener('pointerdown', wake, true);
   document.addEventListener('touchend', wake, true);
+}
+
+// Modo de cámara que funcionó en este iPhone (para arrancar rápido la próxima vez)
+function Settings_rung(key, val) {
+  try {
+    const all = JSON.parse(localStorage.getItem('carry.v1.camrung') || '{}');
+    if (val === undefined) return all[key] ?? null;
+    if (val === null) delete all[key]; else all[key] = val;
+    localStorage.setItem('carry.v1.camrung', JSON.stringify(all));
+  } catch { return null; }
+  return null;
 }
