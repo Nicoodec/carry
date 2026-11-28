@@ -7,9 +7,9 @@ import { Settings, Shots, newId } from './state.js';
 import { shotFromMeasurement, storableShot } from './shotcalc.js';
 import { modal, toast, tiles, seg, toggle, row, select, icon, sideFmt } from './ui.js';
 import { drawSide, drawTop, clubColor } from './charts.js';
-import { say, sfxStrike, unlockAudio } from './audio.js';
+import { say, sfxStrike, unlockAudio, sfxBeep, isSpeaking } from './audio.js';
 import { CLUB_IDS, clubById } from './clubs.js';
-import { Rig, KIND_FOV } from './rig.js';
+import { Rig, KIND_FOV, classify } from './rig.js';
 import { Preflight, chooseCameraWizard } from './preflight.js';
 import { ShotCoach } from './coach.js';
 
@@ -23,9 +23,10 @@ export class VoiceGate {
     const now = performance.now();
     if (text !== this.cand) { this.cand = text; this.candT = now; return; }
     if (now - this.candT < 700) return;
-    if (isOk) { if (!this.okSaid) { this.okSaid = true; this.last = text; this.lastT = now; say(text); } return; }
+    if (isSpeaking()) return; // no cortar una frase (p. ej. el resultado del golpe)
+    if (isOk) { if (!this.okSaid && say(text, { interrupt: false })) { this.okSaid = true; this.last = text; this.lastT = now; } return; }
     this.okSaid = false;
-    if (text !== this.last || now - this.lastT > 8000) { this.last = text; this.lastT = now; say(text); }
+    if ((text !== this.last || now - this.lastT > 8000) && say(text, { interrupt: false })) { this.last = text; this.lastT = now; }
   }
 }
 
@@ -36,6 +37,16 @@ export async function startRigTracker(video, opts = {}) {
     const r = await new Promise((res) => chooseCameraWizard(res));
     rig = Rig.get();
     if (!r && !rig) rig = { facing: 'environment', kind: 'ultra' };
+  }
+  // iOS puede cambiar el identificador de la cámara: buscarla por su nombre
+  if (rig.deviceId && rig.rawLabel) {
+    try {
+      const cams = await LiveTracker.listCameras();
+      if (cams.length && !cams.some((c) => c.deviceId === rig.deviceId)) {
+        const same = cams.find((c) => c.label === rig.rawLabel);
+        if (same) { rig = { ...rig, deviceId: same.deviceId }; Rig.save({ deviceId: same.deviceId }); }
+      }
+    } catch {}
   }
   const tracker = new LiveTracker(video, {
     workW: Settings.data.workW,
@@ -50,6 +61,13 @@ export async function startRigTracker(video, opts = {}) {
     // la cámara guardada ya no existe: probar por orientación
     if (rig.deviceId && e.name !== 'NotAllowedError') { Rig.save({ deviceId: null }); await tracker.start({ facing: tracker.facing, height: 1080 }); }
     else throw e;
+  }
+  // comprobar qué cámara se abrió de verdad (por si iOS dio otra)
+  const realKind = classify(tracker.camLabelRaw || '');
+  if (realKind !== 'other' && rig.kind && realKind !== rig.kind) {
+    tracker.log(`se abrió ${realKind} en vez de ${rig.kind}`);
+    tracker.detector.cfg.hfov = KIND_FOV[realKind] || 90;
+    tracker.lastWarning = 'Se ha abierto otra cámara distinta a la elegida: repite “Preparar cámara y trípode”.';
   }
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
@@ -574,7 +592,7 @@ export class CameraSource {
   setPrompt(mode, text) {
     if (mode !== 'wait' && this.prompt.mode === 'wait' && this.gate) this.gate.reset();
     this.prompt = { mode, text };
-    if (mode === 'wait') this.setBig('', '', null);
+    if (mode === 'wait') this.setBig('ESPERA', text || 'Bola en juego: no golpees todavía', '#9aa6a2');
     else this.render(this.lastState);
   }
   setBig(t, s, color) {
@@ -681,16 +699,7 @@ export class CameraSource {
 
 // Pitido corto cuando la bola está lista
 let beepAC = null;
-function beep() {
-  try {
-    beepAC = beepAC || new (window.AudioContext || window.webkitAudioContext)();
-    const t = beepAC.currentTime;
-    const o = beepAC.createOscillator(), g = beepAC.createGain();
-    o.frequency.value = 1320; o.type = 'sine';
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
-    o.connect(g); g.connect(beepAC.destination); o.start(t); o.stop(t + 0.2);
-  } catch {}
-}
+function beep() { try { sfxBeep(); } catch {} }
 
 export { sideFmt };
 void $; void fmtDate;

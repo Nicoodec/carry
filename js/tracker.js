@@ -612,24 +612,32 @@ export class LiveTracker {
   }
 
   // Abre la cámara probando configuraciones de mejor a peor (60 fps es lo que importa)
-  async openWithLadder({ deviceId, facing, height = 1080 }) {
+  // Con "min" el iPhone mantiene los fps aunque haya poca luz (acorta la exposición:
+  // aún mejor, menos estela). Con solo "ideal" baja a 30 fps en cuanto oscurece.
+  async openWithLadder({ deviceId, facing, height = 1080 }, { try120 = true } = {}) {
     if (FAKE) return { stream: fakeStream(deviceId), cfg: 'simulada' };
     const sel = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing || 'environment' };
+    const W = Math.round(height * 16 / 9);
     const ladder = [
-      { ...sel, width: { ideal: Math.round(height * 16 / 9) }, height: { ideal: height }, frameRate: { ideal: 60 } },
-      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
-      { ...sel, frameRate: { ideal: 60 } },
-      { ...sel },
+      ...(try120 ? [{ ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 90, ideal: 120 }, _n: '720p120' }] : []),
+      { ...sel, width: { ideal: W }, height: { ideal: height }, frameRate: { min: 50, ideal: 60 }, _n: `${height}p60 fijo` },
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60 }, _n: '720p60 fijo' },
+      { ...sel, width: { ideal: W }, height: { ideal: height }, frameRate: { ideal: 60 }, _n: `${height}p60` },
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 }, _n: '720p60' },
+      { ...sel, frameRate: { ideal: 60 }, _n: '60' },
+      { ...sel, _n: 'básica' },
     ];
     if (deviceId) ladder.push({ facingMode: facing || 'environment' });
     let lastErr = null;
-    for (const v of ladder) {
+    for (const v0 of ladder) {
+      const { _n, ...v } = v0;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: v });
-        return { stream, cfg: JSON.stringify(v.height?.ideal ? `${v.height.ideal}p` : v.facingMode || 'default') };
+        this.log('cámara abierta: ' + (_n || 'por orientación'));
+        return { stream, cfg: _n || 'orientación' };
       } catch (e) {
         lastErr = e;
-        this.log('getUserMedia ' + (e.name || '') + ' ' + (e.message || ''));
+        this.log('no admite ' + (_n || '?') + ': ' + (e.name || '') + ' ' + (e.message || ''));
         if (e.name === 'NotAllowedError' || e.name === 'SecurityError') break; // sin permiso no hay más que probar
         await new Promise((r) => setTimeout(r, 150));
       }
@@ -646,17 +654,29 @@ export class LiveTracker {
   async start({ deviceId, facing = 'environment', height = 1080 } = {}) {
     this.stop();
     this.startOpts = { deviceId, facing, height };
-    const { stream, cfg } = await this.openWithLadder({ deviceId, facing, height });
+    let { stream, cfg } = await this.openWithLadder({ deviceId, facing, height });
     await this.attach(stream);
     this.config = cfg;
+    // 120 fps solo compensa si de verdad llegan más de ~80 fotogramas (si no, mejor 60 con más calidad)
+    if (!FAKE && cfg === '720p120') {
+      const f120 = await this.measureFps(900);
+      this.log(`modo 120 fps → llegan ${f120.toFixed(0)} fps`);
+      if (f120 < 80) {
+        this.stream.getTracks().forEach((t) => t.stop());
+        ({ stream, cfg } = await this.openWithLadder({ deviceId, facing, height }, { try120: false }));
+        await this.attach(stream);
+        this.config = cfg;
+      } else { this.startOpts.mode120 = true; return this.finishStart(); }
+    }
     // si da menos de 45 fps a 1080p, probar 720p a 60 fps (más fotogramas = mejor lectura)
     if (!FAKE && height >= 1080) {
       const fps = await this.measureFps(900);
+      this.log(`${this.config}: ${fps.toFixed(0)} fps medidos`);
       if (fps && fps < 45) {
         this.log(`1080p da ${fps.toFixed(0)} fps → pruebo 720p`);
         const old = this.stream;
         try {
-          const alt = await this.openWithLadder({ deviceId, facing, height: 720 });
+          const alt = await this.openWithLadder({ deviceId, facing, height: 720 }, { try120: false });
           old.getTracks().forEach((t) => t.stop());
           await this.attach(alt.stream);
           const fps2 = await this.measureFps(900);
@@ -664,7 +684,7 @@ export class LiveTracker {
           if (fps2 + 4 < fps) {
             // peor: volver a la original
             this.log(`720p da ${fps2.toFixed(0)} fps → vuelvo a 1080p`);
-            const back = await this.openWithLadder({ deviceId, facing, height: 1080 });
+            const back = await this.openWithLadder({ deviceId, facing, height: 1080 }, { try120: false });
             this.stream.getTracks().forEach((t) => t.stop());
             await this.attach(back.stream);
             this.config = back.cfg;
@@ -672,6 +692,9 @@ export class LiveTracker {
         } catch (e) { this.log('720p falló: ' + (e.name || e.message)); }
       }
     }
+    return this.finishStart();
+  }
+  finishStart() {
     this.watch();
     LiveTracker.ACTIVE?.add(this);
     return this.settings;
@@ -684,7 +707,10 @@ export class LiveTracker {
     try {
       const caps = track.getCapabilities ? track.getCapabilities() : {};
       this.caps = caps;
-      if (caps.frameRate && caps.frameRate.max) await track.applyConstraints({ frameRate: { ideal: Math.min(60, caps.frameRate.max) } });
+      if (caps.frameRate && caps.frameRate.max >= 50) {
+        const target = Math.min(caps.frameRate.max, (track.getSettings?.().frameRate || 0) > 80 ? 120 : 60);
+        await track.applyConstraints({ frameRate: { min: Math.min(50, target), ideal: target } }).catch(() => track.applyConstraints({ frameRate: { ideal: target } }).catch(() => {}));
+      }
       // enfoque y exposición continuos si el navegador lo permite
       const adv = {};
       if (caps.focusMode?.includes?.('continuous')) adv.focusMode = 'continuous';
@@ -701,8 +727,49 @@ export class LiveTracker {
     for (let i = 0; i < 40 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 50));
     this.running = true;
     this.fpsMeas = 0; this._last = 0;
+    this._tsrc = null; this._tprobe = null; this._tcount = 0;
+    if (this.detector.ring) this.detector.ring.length = 0;
     this.loop();
     track.onended = () => { this.log('la cámara se ha cortado'); this.recover(); };
+  }
+
+  // Reloj de cada fotograma: el momento de captura si existe; si no, mediaTime solo si
+  // avanza de forma coherente; si no, la hora de presentación. Se elige una vez y se mantiene.
+  frameTime(now, meta) {
+    const c = {
+      capture: meta && meta.captureTime ? meta.captureTime / 1000 : null,
+      media: meta && meta.mediaTime != null ? meta.mediaTime : null,
+      expected: meta && meta.expectedDisplayTime ? meta.expectedDisplayTime / 1000 : null,
+      now: now / 1000,
+    };
+    const P = (this._tprobe ||= []);
+    P.push(c);
+    if (P.length > 40) P.shift();
+    // reevaluar el reloj cada ~30 fotogramas (el arranque es irregular)
+    this._tcount = (this._tcount || 0) + 1;
+    if (P.length >= 12 && (this._tcount % 30 === 0 || !this._tsrc)) {
+      const Q = P.slice(-24);
+      const wall = Q[Q.length - 1].now - Q[0].now;
+      const ok = (k) => {
+        const v = Q.map((x) => x[k]);
+        if (v.some((x) => x == null)) return false;
+        for (let i = 1; i < v.length; i++) { const d = v[i] - v[i - 1]; if (!(d > 0.002 && d < 0.25)) return false; }
+        const ratio = (v[v.length - 1] - v[0]) / Math.max(1e-6, wall);
+        return ratio > 0.85 && ratio < 1.18; // mismo ritmo que el reloj real
+      };
+      const best = ['capture', 'media', 'expected'].find(ok) || 'now';
+      const rank = { capture: 0, media: 1, expected: 2, now: 3 };
+      if (!this._tsrc || rank[best] < rank[this._tsrc]) {
+        if (this._tsrc) this.log('reloj de fotogramas: cambio a ' + best);
+        else this.log('reloj de fotogramas: ' + best);
+        this._tsrc = best;
+        // no mezclar fotogramas medidos con relojes distintos
+        if (this.detector.ring && this.detector.state !== 'tracking') this.detector.ring.length = 0;
+        this._last = 0;
+      }
+    }
+    const v = c[this._tsrc || 'now'];
+    return v != null ? v : c.now;
   }
 
   // fps reales medidos con los fotogramas que llegan
@@ -755,7 +822,7 @@ export class LiveTracker {
       this.log('reiniciando cámara…');
       const o = this.startOpts || {};
       if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
-      const { stream } = await this.openWithLadder(o);
+      const { stream } = await this.openWithLadder(o, { try120: !!o.mode120 });
       await this.attach(stream);
       this.detector.state = this.detector.state === 'ready' ? 'searching' : this.detector.state;
       this.onRecover && this.onRecover();
@@ -792,7 +859,7 @@ export class LiveTracker {
     const step = (now, meta) => {
       if (!this.running || gen !== this._gen) return;
       this._lastFrameWall = performance.now();
-      const t = meta && meta.mediaTime != null ? (meta.captureTime ? meta.captureTime / 1000 : meta.mediaTime) : now / 1000;
+      const t = this.frameTime(now, meta);
       try { this.processFrame(t); } catch (e) { this.log('error procesando: ' + e.message); }
       if (useRVFC) v.requestVideoFrameCallback(step);
       else requestAnimationFrame((n) => step(n));
@@ -807,9 +874,9 @@ export class LiveTracker {
     if (!vw || !vh) return;
     // bola pequeña (trípode lejos): subir la resolución de análisis para medir mejor la escala
     const dc = this.detector.cand || this.detector.ball;
-    if (this.detector.state === 'searching' && dc && dc.r < 5.2 && this.workW < Math.min(1920, vw) && !this._upscaled) {
-      const k = Math.min(1920, vw) / this.workW;
-      this.workW = Math.min(1920, vw);
+    if (this.detector.state === 'searching' && dc && this.detector.stableCount >= 6 && dc.r < 5.2 && dc.r > 1.5 && this.workW < Math.min(1440, vw) && !this._upscaled) {
+      const k = Math.min(1440, vw) / this.workW;
+      this.workW = Math.min(1440, vw);
       this._upscaled = true;
       const hnt = this.detector.searchHint || { x: dc.x, y: dc.y };
       this.detector.reset();

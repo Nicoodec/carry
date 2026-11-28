@@ -114,6 +114,7 @@ export class Preflight {
     const items = [];
     const add = (id, status, title, detail, voice) => items.push({ id, status, title, detail, voice });
     // 1. cámara y fps
+    if (T.lastWarning) add('camwarn', 'warn', 'Cámara', T.lastWarning, null);
     const fps = T.fpsMeas || 0;
     const stalled = T._lastFrameWall && performance.now() - T._lastFrameWall > 2000;
     if (!T.running || T.lastError) add('cam', 'bad', 'Cámara', T.lastError || 'La cámara no está funcionando', 'No puedo usar la cámara.');
@@ -318,7 +319,7 @@ export async function chooseCameraWizard(onChosen) {
     say('Probando las cámaras');
     let res;
     try { res = await autoSelect(priority, (i, n, label) => { if (my === runId) prog.textContent = `Probando ${i + 1}/${n}: ${label}`; }); }
-    catch (e) { prog.textContent = 'No hay permiso de cámara. Actívalo en Ajustes › Apps › Safari › Cámara.'; say('No tengo permiso para usar la cámara'); return; }
+    catch (e) { prog.textContent = LiveTracker.explain(e); say('No puedo usar la cámara'); return; }
     if (my !== runId) return;
     if (!res.length) { prog.textContent = 'No se encontró ninguna cámara.'; return; }
     prog.textContent = 'Resultado (la mejor, arriba):';
@@ -328,7 +329,7 @@ export async function chooseCameraWizard(onChosen) {
     say(`La mejor es la ${KIND_LABEL[res[0].kind] || 'cámara'}, a ${res[0].fps} fotogramas por segundo.`);
   };
   const choose = (r) => {
-    Rig.save({ deviceId: r.deviceId, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment', ballZone: null, bgRef: null });
+    Rig.save({ deviceId: r.deviceId, rawLabel: r.label, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment', ballZone: null, bgRef: null });
     Settings.set('simLens', r.kind === 'front' ? 'front' : 'ultra');
     box.remove();
     onChosen && onChosen(r);

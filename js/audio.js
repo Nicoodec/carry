@@ -6,8 +6,13 @@ let enabled = true;
 
 export function setSoundEnabled(v) { enabled = v; }
 
+let speechUnlocked = false;
 export function unlockAudio() {
-  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  // iOS solo deja hablar tras un toque: una frase vacía dentro del toque desbloquea la voz
+  if (!speechUnlocked && window.speechSynthesis) {
+    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechUnlocked = true; } catch {}
+  }
+  if (ac) { if (ac.state === 'suspended' || ac.state === 'interrupted') ac.resume(); return; }
   try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
     master = ac.createGain(); master.gain.value = 0.8; master.connect(ac.destination);
@@ -116,13 +121,28 @@ function pickVoice() {
   return esVoice;
 }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { esVoice = null; pickVoice(); };
-export function say(text) {
-  if (!voiceOn || !window.speechSynthesis) return;
+// interrupt=false: no corta una frase en curso (los avisos esperan a que acabe)
+export function say(text, { interrupt = true } = {}) {
+  if (!voiceOn || !window.speechSynthesis) return false;
+  if (!interrupt && (speechSynthesis.speaking || speechSynthesis.pending)) return false;
   try {
-    speechSynthesis.cancel();
+    if (interrupt) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'es-ES'; u.rate = 1.05; u.pitch = 1;
     const v = pickVoice(); if (v) u.voice = v;
     speechSynthesis.speak(u);
-  } catch {}
+    return true;
+  } catch { return false; }
+}
+export const isSpeaking = () => !!(window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending));
+
+// Pitido corto (bola lista): usa el mismo contexto de audio desbloqueado
+export function sfxBeep() {
+  if (!ac) return;
+  if (ac.state !== 'running') ac.resume();
+  const t = ac.currentTime + 0.01;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.frequency.value = 1320; o.type = 'sine';
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + 0.2);
 }

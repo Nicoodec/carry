@@ -43,7 +43,7 @@ export async function openStream(deviceId, { fps = 60, height = 1080, facing } =
 // El vídeo tiene que estar en la página (iOS no decodifica vídeos fuera del documento).
 export async function probeCamera(dev) {
   const video = document.createElement('video');
-  video.style.cssText = 'position:fixed;right:0;bottom:0;width:160px;height:90px;opacity:0.02;pointer-events:none;z-index:1';
+  video.style.cssText = 'position:fixed;right:0;bottom:0;width:160px;height:90px;opacity:0.06;pointer-events:none;z-index:1';
   document.body.appendChild(video);
   const kind = classify(dev.label);
   const T = new LiveTracker(video, { workW: 320 });
@@ -74,8 +74,15 @@ export function scoreCam(p, priority = 'precision') {
 // Prueba todas las cámaras y elige la mejor
 export async function autoSelect(priority = 'precision', onProgress) {
   // asegurar permiso (para tener nombres de cámara)
-  if (!FAKE) { try { const s = await navigator.mediaDevices.getUserMedia({ video: true }); s.getTracks().forEach((t) => t.stop()); } catch (e) { throw new Error('Sin permiso de cámara'); } }
-  const cams = (await enumerateCams()).filter((d) => classify(d.label) !== 'tele');
+  if (!FAKE) {
+    const s = await navigator.mediaDevices.getUserMedia({ video: true }); // si falla, el error real llega al asistente
+    s.getTracks().forEach((t) => t.stop());
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  // fuera teleobjetivo y cámaras "automáticas" (dual/triple: cambian de lente solas)
+  const all = await enumerateCams();
+  let cams = all.filter((d) => !['tele', 'virtual'].includes(classify(d.label)));
+  if (!cams.length) cams = all;
   const results = [];
   for (let i = 0; i < cams.length; i++) {
     onProgress && onProgress(i, cams.length, cams[i].label);

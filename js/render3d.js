@@ -406,6 +406,13 @@ export class GolfScene {
     requestAnimationFrame(loop);
   }
 
+  // calidad reducida mientras la cámara lee la bola (menos calor y más fotogramas de análisis)
+  setLowPower(on) {
+    this.lowPower = on;
+    this.renderer.setPixelRatio(on ? Math.min(window.devicePixelRatio || 1, 1.4) : Math.min(window.devicePixelRatio || 1, 2));
+    this.resize();
+  }
+
   resize() {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
@@ -480,7 +487,7 @@ export class GolfScene {
     scene.add(hemi);
     const dl = new THREE.DirectionalLight(time.sun, time.sunI);
     dl.castShadow = true;
-    dl.shadow.mapSize.set(2048, 2048);
+    dl.shadow.mapSize.set(this.lowPower ? 1024 : 2048, this.lowPower ? 1024 : 2048);
     const sc = dl.shadow.camera;
     sc.left = -90; sc.right = 90; sc.top = 90; sc.bottom = -90; sc.near = 10; sc.far = 900;
     sc.updateProjectionMatrix();

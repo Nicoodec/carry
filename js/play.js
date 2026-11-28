@@ -43,6 +43,7 @@ export class PlayMode {
     r.append(this.gl, this.labels, this.hudTop, this.distPanel, this.minimapEl, this.hudBottom, this.shotPanel, this.loader);
     this.gs = new GolfScene(this.gl);
     this.gs.onFrame = () => this.updateLabels();
+    if (this.source === 'camera') this.gs.setLowPower(true);
     this.bindAimGesture();
     if (this.source === 'camera') {
       this.cam = new CameraSource(r, (m) => this.onCameraMeasure(m));

@@ -1,5 +1,5 @@
 // CARRY · service worker: funciona sin conexión tras la primera carga
-const CACHE = 'carry-v9';
+const CACHE = 'carry-v11';
 const CORE = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/util.js', './js/physics.js', './js/clubs.js', './js/course.js', './js/render3d.js',
@@ -42,8 +42,10 @@ self.addEventListener('fetch', (e) => {
       return res;
     }
     try {
-      const res = await fetch(req);
-      if (res.ok && new URL(req.url).origin === location.origin) c.put(req, res.clone());
+      // revalidar siempre con el servidor (evita esperar a la caché HTTP de 10 min)
+      const same = new URL(req.url).origin === location.origin;
+      const res = await fetch(same ? new Request(req, { cache: 'no-cache' }) : req);
+      if (res.ok && same) c.put(req, res.clone());
       return res;
     } catch {
       const hit = await c.match(req, { ignoreSearch: true });

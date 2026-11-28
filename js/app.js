@@ -74,13 +74,17 @@ function setupCard() {
 // Pantalla de montaje: elegir cámara + preparación guiada
 function renderSetup(el) {
   el.innerHTML = '';
-  const video = h('video', { playsinline: true, muted: true, autoplay: true, style: 'position:absolute;width:2px;height:2px;opacity:0' });
+  // vídeo a pantalla completa detrás del aviso (iOS no procesa vídeos invisibles)
+  const video = h('video', { playsinline: true, muted: true, autoplay: true, style: 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover' });
   el.append(video, h('div', { class: 'loader' }, h('div', { class: 'ball' }), h('div', { class: 't' }, 'Preparando la cámara…')));
   unlockAudio();
   let tracker = null, pf = null, closed = false;
   const ctl = { unmount() { closed = true; if (pf) pf.close(); if (tracker) tracker.dispose(); el.innerHTML = ''; } };
   const begin = async (forceChoose) => {
-    if (forceChoose) await new Promise((res) => chooseCameraWizard(res));
+    if (forceChoose) {
+      const chosen = await new Promise((res) => chooseCameraWizard(res));
+      if (!chosen) { if (!closed) nav('home'); return; }
+    }
     if (closed) return;
     try { tracker = await startRigTracker(video, {}); }
     catch (e) { toast((e && e.name ? '' : '') + (window.__explain ? window.__explain(e) : 'No se pudo abrir la cámara: revisa el permiso en Ajustes › Apps › Safari › Cámara'), 6000); nav('home'); return; }
@@ -405,7 +409,9 @@ function showInstallHelp() {
 function boot() {
   setVoice(Settings.data.voice);
   setSoundEnabled(Settings.data.sound);
-  document.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
+  // en cada toque: iOS suspende el audio al salir de la app y hay que reanudarlo
+  document.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+  document.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
   // bloquear zoom por gesto
   document.addEventListener('gesturestart', (e) => e.preventDefault());
   document.addEventListener('dblclick', (e) => e.preventDefault());
