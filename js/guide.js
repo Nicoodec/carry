@@ -199,6 +199,9 @@ export function renderGuide(el, nav, back = 'home') {
         h('div', { class: 'gd-faq' },
           ...[
             ['No lee el golpe', 'Más luz, fondo oscuro detrás de la bola y la bola en el primer tercio de la imagen. En ··· › “Ver última lectura de la cámara” verás exactamente qué vio el iPhone.'],
+            ['Dice “Lectura dudosa”', 'Solo vio la bola en un fotograma o la cámara iba a 30 fps. Con más luz el iPhone sube a 60 fps; y pon la bola más atrás en la imagen para que se vea en varios fotogramas.'],
+            ['La pantalla se apaga sola', 'CARRY pide mantenerla encendida (toca la pantalla una vez al empezar). Si aun así se apaga: Ajustes › Pantalla y brillo › Bloqueo automático › Nunca mientras juegas.'],
+            ['Quiero mandarte un fallo', 'Ajustes › Diagnóstico de cámara › Copiar informe, y pégalo en el chat.'],
             ['Dice que el trípode se ha movido', 'Déjalo como estaba o repite “Preparar cámara y trípode” para guardar la nueva posición.'],
             ['La cámara va a 30 fps', 'Pulsa “Elegir cámara” en la preparación y usa la trasera 0,5×.'],
             ['No pide permiso de cámara', 'Ajustes › Apps › Safari › Cámara › Permitir, y abre la app desde el icono.'],

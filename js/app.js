@@ -9,6 +9,7 @@ import { LaunchMonitor, exportCSV, startRigTracker } from './lm.js';
 import { Preflight, chooseCameraWizard } from './preflight.js';
 import { Rig, KIND_LABEL } from './rig.js';
 import { renderGuide } from './guide.js';
+import { renderDiag } from './diag.js';
 import { PlayMode, PCOLORS } from './play.js';
 import { modal, toast, seg, toggle, row, select, icon } from './ui.js';
 import { unlockAudio, setVoice, setSoundEnabled, sfxUI } from './audio.js';
@@ -37,6 +38,7 @@ export function nav(id, params) {
   else if (id === 'settings') renderSettings(el);
   else if (id === 'stats') renderStats(el);
   else if (id === 'setup') { currentCtl = renderSetup(el); }
+  else if (id === 'diag') { currentCtl = renderDiag(el, nav); }
   else if (id === 'guide') { renderGuide(el, nav, params?.back || 'home'); Settings.set('seenGuide', true); }
   else if (id === 'lm') { currentCtl = new LaunchMonitor(el, nav); currentCtl.mount(); }
   else if (id === 'play') { currentCtl = new PlayMode(el, nav, params); currentCtl.mount(); }
@@ -76,20 +78,20 @@ function renderSetup(el) {
   el.append(video, h('div', { class: 'loader' }, h('div', { class: 'ball' }), h('div', { class: 't' }, 'Preparando la cámara…')));
   unlockAudio();
   let tracker = null, pf = null, closed = false;
-  const ctl = { unmount() { closed = true; if (pf) pf.close(); if (tracker) tracker.stop(); el.innerHTML = ''; } };
+  const ctl = { unmount() { closed = true; if (pf) pf.close(); if (tracker) tracker.dispose(); el.innerHTML = ''; } };
   const begin = async (forceChoose) => {
     if (forceChoose) await new Promise((res) => chooseCameraWizard(res));
     if (closed) return;
     try { tracker = await startRigTracker(video, {}); }
-    catch (e) { toast('No se pudo abrir la cámara: revisa el permiso en Ajustes › Apps › Safari › Cámara', 4000); nav('home'); return; }
-    if (closed) { tracker.stop(); return; }
+    catch (e) { toast((e && e.name ? '' : '') + (window.__explain ? window.__explain(e) : 'No se pudo abrir la cámara: revisa el permiso en Ajustes › Apps › Safari › Cámara'), 6000); nav('home'); return; }
+    if (closed) { tracker.dispose(); return; }
     pf = new Preflight({
       tracker, video, title: 'Preparar cámara y trípode',
-      onDone: (ok) => { pf = null; if (tracker) tracker.stop(); tracker = null; if (ok) toast('Montaje guardado: la próxima vez la bola se busca en ese sitio', 3000); if (!closed) nav('home'); },
+      onDone: (ok) => { pf = null; if (tracker) tracker.dispose(); tracker = null; if (ok) toast('Montaje guardado: la próxima vez la bola se busca en ese sitio', 3000); if (!closed) nav('home'); },
       onChangeCamera: () => { pf.close(); },
     });
     // "Elegir cámara" desde la preparación: volver a elegir
-    pf.onChangeCamera = () => { const p0 = pf; pf = null; p0.onDone = null; p0.close(); tracker.stop(); tracker = null; begin(true); };
+    pf.onChangeCamera = () => { const p0 = pf; pf = null; p0.onDone = null; p0.close(); tracker.dispose(); tracker = null; begin(true); };
   };
   begin(!Rig.get()?.deviceId);
   return ctl;
@@ -319,6 +321,7 @@ function renderSettings(el) {
     ),
     h('div', { class: 'section' }, 'Datos'),
     h('div', { class: 'list' },
+      row('Diagnóstico de cámara', h('button', { class: 'btn small primary', onclick: () => nav('diag') }, 'Abrir'), 'Ver qué ve el iPhone y copiar un informe si algo falla'),
       row('Exportar todos los golpes (CSV)', h('button', { class: 'btn small', onclick: () => exportCSV(Shots.all()) }, 'Exportar')),
       row('Borrar golpes guardados', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Borrar todos los golpes guardados?')) { Shots.clear(); toast('Golpes borrados'); } } }, 'Borrar')),
       row('Restablecer ajustes', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Restablecer todos los ajustes?')) { Settings.reset(); renderSettings(el); } } }, 'Restablecer')),

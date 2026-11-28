@@ -9,6 +9,7 @@ import { Rig, autoSelect, KIND_LABEL, KIND_FOV, classify } from './rig.js';
 import { say, unlockAudio } from './audio.js';
 import { seg } from './ui.js';
 import { sceneThumb, thumbToB64 } from './coach.js';
+import { LiveTracker } from './tracker.js';
 
 const BALL_R_MM = 21.335;
 const ICON = { ok: '✓', warn: '!', bad: '✕', wait: '…' };
@@ -29,7 +30,12 @@ export class Preflight {
   }
 
   build() {
-    this.cv = h('canvas', { class: 'pf-cam' });
+    this.cv = h('canvas', { class: 'pf-cam pf-overlay' });
+    // mover el <video> real a la vista de preparación y devolverlo al terminar
+    const v = this.video;
+    this.videoHome = { parent: v.parentNode, next: v.nextSibling, css: v.style.cssText, cls: v.className };
+    v.className = 'pf-video';
+    v.style.cssText = this.tracker?.facing === 'user' ? 'transform:scaleX(-1)' : '';
     this.list = h('div', { class: 'pf-list' });
     this.countdown = h('div', { class: 'pf-count hidden' });
     const mirror = this.tracker?.facing === 'user';
@@ -44,9 +50,10 @@ export class Preflight {
         h('div', { class: 'flex' },
           this.onChangeCamera ? h('button', { class: 'btn small', onclick: () => this.onChangeCamera() }, 'Elegir cámara') : null,
           h('button', { class: 'btn small', onclick: () => { this.tracker.detector.reset(); say('Buscando la bola'); } }, 'Buscar bola'),
+          h('button', { class: 'btn small', onclick: () => this.showLog() }, 'Registro'),
         )),
       h('div', { class: 'pf-body' },
-        h('div', { class: 'pf-view' }, this.cv, this.countdown),
+        h('div', { class: 'pf-view' }, v, this.cv, this.countdown),
         h('div', { class: 'pf-side' },
           this.list,
           h('div', { class: 'list mt' },
@@ -61,13 +68,25 @@ export class Preflight {
     );
     // tocar la imagen fija la bola
     this.cv.addEventListener('pointerdown', (e) => {
-      const r = this.cv.getBoundingClientRect();
-      const k = this.tracker.canvas.width / r.width;
+      if (this.needMotionTap && typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) {
+        DeviceMotionEvent.requestPermission().then((p) => { if (p === 'granted') { this.needMotionTap = false; window.addEventListener('devicemotion', this._motion); } }).catch(() => {});
+      }
+      const r = this.contentRect();
+      const k = this.tracker.canvas.width / r.w;
       let x = (e.clientX - r.left) * k;
       if (this.mirror) x = this.tracker.canvas.width - x;
       this.tracker.detector.setSearchHint(x, (e.clientY - r.top) * k);
     });
     document.body.append(this.el);
+    v.play().catch(() => {});
+  }
+  restoreVideo() {
+    const v = this.video, H = this.videoHome;
+    if (!H) return;
+    v.className = H.cls; v.style.cssText = H.css;
+    if (H.parent) { if (H.next && H.next.parentNode === H.parent) H.parent.insertBefore(v, H.next); else H.parent.appendChild(v); }
+    else v.remove();
+    v.play().catch(() => {});
   }
 
   startMotion() {
@@ -96,19 +115,25 @@ export class Preflight {
     const add = (id, status, title, detail, voice) => items.push({ id, status, title, detail, voice });
     // 1. cámara y fps
     const fps = T.fpsMeas || 0;
-    if (!T.running) add('cam', 'bad', 'Cámara', 'La cámara no está funcionando', 'No tengo acceso a la cámara.');
+    const stalled = T._lastFrameWall && performance.now() - T._lastFrameWall > 2000;
+    if (!T.running || T.lastError) add('cam', 'bad', 'Cámara', T.lastError || 'La cámara no está funcionando', 'No puedo usar la cámara.');
+    else if (stalled) add('cam', 'bad', 'Cámara', 'No llegan imágenes. Reintentando…', 'La cámara no envía imagen. La reinicio.');
     else if (fps < 2) add('cam', 'wait', 'Cámara', 'Midiendo fotogramas…');
     else {
       const k = KIND_LABEL[kind] || 'Cámara';
       if (fps >= 50) add('cam', kind === 'ultra' || kind === 'wide' ? 'ok' : 'warn', `${k} · ${Math.round(fps)} fps`, kind === 'front' ? 'Bien. La trasera 0,5× es más precisa' : 'Perfecta para leer la bola');
-      else if (fps >= 28) add('cam', 'warn', `${k} · ${Math.round(fps)} fps`, 'Pocos fotogramas: lecturas menos precisas. Prueba otra cámara', `La cámara va a ${Math.round(fps)} fotogramas por segundo.`);
+      else if (fps >= 28) add('cam', 'warn', `${k} · ${Math.round(fps)} fps`, 'Solo 30 fps: el iPhone los baja cuando hay poca luz. Más luz = 60 fps y lecturas más precisas', `La cámara va a ${Math.round(fps)} fotogramas por segundo. Con más luz irá a sesenta.`);
       else add('cam', 'bad', `${k} · ${Math.round(fps)} fps`, 'Demasiado lenta para leer la bola', 'La cámara va demasiado lenta.');
     }
     // 2. luz
+    // la luz se juzga por cómo se ve la BOLA (el fondo oscuro es bueno), y por los fps
     const L = st.meanLuma;
-    if (L >= 60) add('light', 'ok', 'Luz', `Buena (${Math.round(L)})`);
-    else if (L >= 35) add('light', 'warn', 'Luz', 'Algo escasa: más luz = imagen más nítida', 'Hay poca luz.');
-    else add('light', 'bad', 'Luz', 'Falta luz para ver la bola', 'Falta luz. Necesito más luz para ver la bola.');
+    const bL = d.ball || d.cand;
+    if (bL && bL.contrast >= 45 && fps >= 50) add('light', 'ok', 'Luz', 'La bola se ve nítida');
+    else if (bL && bL.contrast >= 45) add('light', 'warn', 'Luz', 'La bola se ve, pero más luz subiría los fotogramas', null);
+    else if (bL && bL.contrast >= 22) add('light', 'warn', 'Luz', 'La bola se ve con poco contraste: más luz sobre la bola', 'La bola se ve con poca luz. Ilumínala un poco más.');
+    else if (L < 18) add('light', 'bad', 'Luz', 'La imagen está casi negra', 'Está muy oscuro. Necesito más luz.');
+    else add('light', 'ok', 'Luz', `Imagen correcta (${Math.round(L)})`);
     // 3. nivel
     if (!this.level) add('level', 'warn', 'Nivel', this.needMotionTap ? 'Toca la imagen para activar el nivel' : 'Sin datos del sensor de movimiento');
     else {
@@ -156,6 +181,10 @@ export class Preflight {
 
   tick() {
     if (!this.tracker) return;
+    if (this.tracker._lastFrameWall && performance.now() - this.tracker._lastFrameWall > 2500 && !this._retrying) {
+      this._retrying = true;
+      this.tracker.recover().finally(() => setTimeout(() => (this._retrying = false), 3000));
+    }
     const items = this.evaluate();
     this.items = items;
     this.list.innerHTML = '';
@@ -196,10 +225,14 @@ export class Preflight {
     const dpr = Math.min(devicePixelRatio, 2);
     if (this.cv.width !== Math.round(r.width * dpr)) { this.cv.width = Math.round(r.width * dpr); this.cv.height = Math.round(r.height * dpr); }
     const g = this.cv.getContext('2d');
-    const W = this.cv.width, H = this.cv.height;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.cv.width, this.cv.height);
+    // zona donde se ve el vídeo (object-fit: contain)
+    const cr = this.contentRect();
     g.save();
+    g.translate((cr.left - r.left) * dpr, (cr.top - r.top) * dpr);
+    const W = cr.w * dpr, H = cr.h * dpr;
     if (this.mirror) { g.translate(W, 0); g.scale(-1, 1); }
-    g.drawImage(this.video, 0, 0, W, H);
     const k = W / T.canvas.width;
     // zona ideal de la bola (primer tercio, mitad inferior)
     const right = Settings.data.targetDir === 'right';
@@ -228,9 +261,28 @@ export class Preflight {
     }
   }
 
+  showLog() {
+    const T = this.tracker;
+    const txt = [`Cámara: ${T.camLabelRaw || '-'} · ${T.settings?.width || '?'}x${T.settings?.height || '?'} · ${T.fpsMeas ? T.fpsMeas.toFixed(0) : '-'} fps · ruido ${T.detector.lastNoise?.toFixed?.(1) || '-'}`, T.lastError || '', ...(LiveTracker.LOG || []).slice(-15)].join(String.fromCharCode(10));
+    const pre = h('pre', { class: 'diag-pre' }, txt);
+    const box = h('div', { class: 'modal' }, h('div', { class: 'sheet' }, h('h3', {}, 'Registro de la cámara'), pre, h('button', { class: 'btn block mt', onclick: () => box.remove() }, 'Cerrar')));
+    box.style.zIndex = 70;
+    document.body.append(box);
+  }
+
+  // rectángulo en pantalla donde se ve la imagen del vídeo
+  contentRect() {
+    const r = this.cv.getBoundingClientRect();
+    const vw = this.video.videoWidth || 16, vh = this.video.videoHeight || 9;
+    const s = Math.min(r.width / vw, r.height / vh);
+    const w = vw * s, hh = vh * s;
+    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - hh) / 2, w, h: hh };
+  }
+
   finish(ok) {
     if (this.done) return;
     this.done = true;
+    this.restoreVideo();
     clearInterval(this.timer);
     window.removeEventListener('devicemotion', this._motion);
     // guardar la zona de la bola: el trípode siempre está en el mismo sitio
@@ -271,12 +323,12 @@ export async function chooseCameraWizard(onChosen) {
     if (!res.length) { prog.textContent = 'No se encontró ninguna cámara.'; return; }
     prog.textContent = 'Resultado (la mejor, arriba):';
     res.forEach((r, i) => out.append(h('div', { class: 'row' },
-      h('div', { class: 'lbl' }, h('b', {}, (i === 0 ? '★ ' : '') + (KIND_LABEL[r.kind] || r.label)), h('small', {}, `${r.fps} fps · ${r.width}×${r.height} · luz ${r.luma}`)),
+      h('div', { class: 'lbl' }, h('b', {}, (i === 0 && !r.error ? '★ ' : '') + (KIND_LABEL[r.kind] || r.label)), h('small', {}, r.error ? r.error : `${r.fps} fps · ${r.width}×${r.height}`)),
       h('button', { class: 'btn small' + (i === 0 ? ' primary' : ''), onclick: () => choose(r) }, i === 0 ? 'Usar (recomendada)' : 'Usar'))));
     say(`La mejor es la ${KIND_LABEL[res[0].kind] || 'cámara'}, a ${res[0].fps} fotogramas por segundo.`);
   };
   const choose = (r) => {
-    Rig.save({ deviceId: r.deviceId, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment' });
+    Rig.save({ deviceId: r.deviceId, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment', ballZone: null, bgRef: null });
     Settings.set('simLens', r.kind === 'front' ? 'front' : 'ultra');
     box.remove();
     onChosen && onChosen(r);

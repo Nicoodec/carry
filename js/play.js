@@ -748,6 +748,7 @@ export class PlayMode {
   }
   onCameraMeasure(m) {
     if (this.busy) return;
+    if (m.confidence != null && m.confidence < 0.45) { toast('Lectura dudosa: más luz y la bola en el primer tercio de la imagen', 3200); say('Lectura dudosa.'); }
     if (this.isPutting() && Settings.data.puttMode === 'screen') { toast('Putt en pantalla: usa el pad de la derecha', 2000); return; }
     const guessed = this.guessClub(m);
     if (guessed !== this.club) { this.club = guessed; this.updateClubLabel(); }

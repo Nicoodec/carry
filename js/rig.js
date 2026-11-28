@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 import { Settings } from './state.js';
 import { FAKE, fakeEnumerate, fakeStream } from './fakecam.js';
+import { LiveTracker } from './tracker.js';
 
 // Clasifica la cámara por su nombre (Safari en español o inglés)
 export function classify(label = '') {
@@ -38,41 +39,25 @@ export async function openStream(deviceId, { fps = 60, height = 1080, facing } =
   catch { return navigator.mediaDevices.getUserMedia({ audio: false, video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing || 'environment' } }); }
 }
 
-// Abre una cámara un momento y mide fps reales, resolución y luz
-export async function probeCamera(dev, ms = 1300) {
-  const stream = await openStream(dev.deviceId, { fps: 60 });
-  const track = stream.getVideoTracks()[0];
-  try { const caps = track.getCapabilities?.() || {}; if (caps.frameRate?.max) await track.applyConstraints({ frameRate: { ideal: Math.min(60, caps.frameRate.max) } }); } catch {}
+// Abre una cámara un momento y mide fps reales, resolución y luz.
+// El vídeo tiene que estar en la página (iOS no decodifica vídeos fuera del documento).
+export async function probeCamera(dev) {
   const video = document.createElement('video');
-  video.muted = true; video.playsInline = true; video.srcObject = stream;
-  await video.play().catch(() => {});
-  const times = [];
-  await new Promise((res) => {
-    const end = performance.now() + ms;
-    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-      const cb = (now) => { times.push(now); if (now < end) video.requestVideoFrameCallback(cb); else res(); };
-      video.requestVideoFrameCallback(cb);
-      setTimeout(res, ms + 500);
-    } else setTimeout(res, ms);
-  });
-  let fps = 0;
-  if (times.length > 5) fps = (times.length - 1) / ((times[times.length - 1] - times[0]) / 1000);
-  const s = track.getSettings?.() || {};
-  if (!fps) fps = s.frameRate || 30;
-  // luz media
-  let luma = 0;
+  video.style.cssText = 'position:fixed;right:0;bottom:0;width:160px;height:90px;opacity:0.02;pointer-events:none;z-index:1';
+  document.body.appendChild(video);
+  const kind = classify(dev.label);
+  const T = new LiveTracker(video, { workW: 320 });
   try {
-    const c = document.createElement('canvas'); c.width = 64; c.height = 36;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(video, 0, 0, 64, 36);
-    const d = g.getImageData(0, 0, 64, 36).data;
-    for (let i = 0; i < d.length; i += 4) luma += (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-    luma /= d.length / 4;
-  } catch {}
-  stream.getTracks().forEach((t) => t.stop());
-  video.srcObject = null;
-  const kind = classify(dev.label || track.label);
-  return { deviceId: dev.deviceId, label: dev.label || track.label, kind, fps: Math.round(fps), width: s.width || video.videoWidth, height: s.height || video.videoHeight, luma: Math.round(luma) };
+    await T.start({ deviceId: dev.deviceId, facing: kind === 'front' ? 'user' : 'environment', height: 1080 });
+    await new Promise((r) => setTimeout(r, 300));
+    const fps = (await T.measureFps(1000)) || T.settings?.frameRate || 0;
+    const s = T.settings || {};
+    return { deviceId: dev.deviceId, label: dev.label || T.camLabelRaw, kind: classify(dev.label || T.camLabelRaw), fps: Math.round(fps), width: s.width || video.videoWidth, height: s.height || video.videoHeight, luma: Math.round(T.stats?.meanLuma || 0) };
+  } finally {
+    T.dispose();
+    video.remove();
+    await new Promise((r) => setTimeout(r, 350)); // dar tiempo a iOS a soltar la cámara
+  }
 }
 
 // Puntuación: fps (lo más importante: más fotogramas de la bola en vuelo),
@@ -94,9 +79,10 @@ export async function autoSelect(priority = 'precision', onProgress) {
   const results = [];
   for (let i = 0; i < cams.length; i++) {
     onProgress && onProgress(i, cams.length, cams[i].label);
-    try { results.push(await probeCamera(cams[i])); } catch {}
+    try { results.push(await probeCamera(cams[i])); }
+    catch (e) { try { await new Promise((r) => setTimeout(r, 600)); results.push(await probeCamera(cams[i])); } catch (e2) { results.push({ deviceId: cams[i].deviceId, label: cams[i].label, kind: classify(cams[i].label), fps: 0, width: 0, height: 0, luma: 0, error: LiveTracker.explain(e2) }); } }
   }
-  results.forEach((r) => (r.score = scoreCam(r, priority)));
+  results.forEach((r) => (r.score = r.error ? -1 : scoreCam(r, priority)));
   results.sort((a, b) => b.score - a.score);
   return results;
 }

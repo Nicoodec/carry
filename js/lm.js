@@ -45,16 +45,18 @@ export async function startRigTracker(video, opts = {}) {
   tracker.facing = rig.facing || 'environment';
   tracker.camLabel = rig.label || '';
   video.style.transform = tracker.facing === 'user' ? 'scaleX(-1)' : '';
-  try { await tracker.start({ deviceId: rig.deviceId, facing: tracker.facing, fps: 60, height: 1080 }); }
+  try { await tracker.start({ deviceId: rig.deviceId, facing: tracker.facing, height: rig.height && rig.height < 1000 ? 720 : 1080 }); }
   catch (e) {
     // la cámara guardada ya no existe: probar por orientación
-    if (rig.deviceId) { Rig.save({ deviceId: null }); await tracker.start({ facing: tracker.facing, fps: 60, height: 1080 }); }
+    if (rig.deviceId && e.name !== 'NotAllowedError') { Rig.save({ deviceId: null }); await tracker.start({ facing: tracker.facing, height: 1080 }); }
     else throw e;
   }
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
     const apply = () => {
       if (!tracker.frameCount || tracker.frameCount < 2) return setTimeout(apply, 80);
+      tracker.detector.cfg.expR = rig.ballZone.r * tracker.canvas.width;
+      tracker.detector.cfg.zone = { x: rig.ballZone.x * tracker.canvas.width, y: rig.ballZone.y * tracker.canvas.height };
       tracker.detector.setSearchHint(rig.ballZone.x * tracker.canvas.width, rig.ballZone.y * tracker.canvas.height);
       tracker.zoneHint = { x: rig.ballZone.x, y: rig.ballZone.y };
     };
@@ -180,7 +182,7 @@ export class LaunchMonitor {
     } catch (e) {
       console.error(e);
       this.setPill('', 'Sin acceso a la cámara');
-      toast('No se pudo abrir la cámara: ' + (e.message || e.name));
+      toast(LiveTracker.explain(e), 5000);
       this.guide.classList.remove('hidden');
     }
   }
@@ -192,7 +194,7 @@ export class LaunchMonitor {
       onChangeCamera: () => { this.pf.close(); chooseCameraWizard((r) => { if (r) this.startCamera(); }); },
     });
   }
-  stopCamera() { if (this.tracker) { this.tracker.stop(); this.tracker = null; } }
+  stopCamera() { if (this.tracker) { this.tracker.dispose(); this.tracker = null; } }
 
   startLevel() {
     const handler = (e) => {
@@ -565,7 +567,8 @@ export class CameraSource {
       });
     } catch (e) {
       this.st.textContent = 'Sin cámara';
-      this.setBig('SIN CÁMARA', 'Revisa los permisos de cámara de Safari', '#ff4d4f');
+      this.setBig('SIN CÁMARA', LiveTracker.explain(e), '#ff4d4f');
+      say('No puedo abrir la cámara.');
     }
   }
   setPrompt(mode, text) {
@@ -637,7 +640,7 @@ export class CameraSource {
     this.pf = new Preflight({
       tracker: this.tracker, video: this.video, title: first ? 'Preparación antes de jugar' : 'Preparación',
       onDone: () => { this.pf = null; this.coach = null; this.render(this.lastState); },
-      onChangeCamera: () => { this.pf.close(); chooseCameraWizard((r) => { if (r) { this.tracker.stop(); this.start().then(() => this.openCalib(true)); } }); },
+      onChangeCamera: () => { this.pf.close(); chooseCameraWizard((r) => { if (r) { this.tracker.dispose(); this.start().then(() => this.openCalib(true)); } }); },
     });
   }
   // Muestra lo que vio la cámara en el último golpe (fotograma + detecciones)
@@ -673,7 +676,7 @@ export class CameraSource {
       info));
     draw();
   }
-  stop() { if (this.pf) this.pf.close(); if (this.tracker) this.tracker.stop(); this.el.remove(); this.big.remove(); }
+  stop() { if (this.pf) this.pf.close(); if (this.tracker) this.tracker.dispose(); this.el.remove(); this.big.remove(); }
 }
 
 // Pitido corto cuando la bola está lista

@@ -87,10 +87,12 @@ export class ShotCoach {
       return { level: 'alert', title: 'TRÍPODE MOVIDO', detail: 'Vuelve a dejarlo como estaba o repite la preparación', voice: 'Parece que el trípode se ha movido. Vuelve a dejarlo como estaba, o repite la preparación.' };
     }
     // 2. Luz
+    // la luz solo es un problema si la BOLA no se ve bien (un fondo oscuro es bueno)
     const L = T.stats?.meanLuma ?? 100;
-    if (L < 30) return { level: 'alert', title: 'FALTA LUZ', detail: 'No puedo leer bien la bola', voice: 'Hay muy poca luz. Así no puedo leer bien la bola.' };
-    // 3. Bola
     const b = d.ball || d.cand;
+    if (!b && L < 16) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está casi negra', voice: 'Está muy oscuro. Necesito más luz.' };
+    if (T._lastFrameWall && performance.now() - T._lastFrameWall > 2500) return { level: 'alert', title: 'CÁMARA PARADA', detail: 'Reiniciando la cámara…', voice: 'La cámara se ha parado. La reinicio.' };
+    // 3. Bola
     if (!b) return { level: 'none', title: 'COLOCA LA BOLA', detail: zone ? 'En su marca, como en la preparación' : 'Delante de la cámara', voice: zone ? 'Coloca la bola en su marca.' : 'Coloca la bola.' };
     if (!zone) return d.state === 'ready' ? { level: 'ok', title: 'LISTO · GOLPEA', detail: '', voice: 'Lista. Golpea.' } : { level: 'none', title: 'FIJANDO BOLA…', detail: '' };
     // 4. Distancia a la marca, en centímetros reales

@@ -1,0 +1,94 @@
+// ─────────────────────────────────────────────────────────────
+//  CARRY · Diagnóstico de cámara (para encontrar y arreglar fallos)
+// ─────────────────────────────────────────────────────────────
+import { h } from './util.js';
+import { icon, toast } from './ui.js';
+import { Rig, KIND_LABEL } from './rig.js';
+import { LiveTracker, LEARN } from './tracker.js';
+import { startRigTracker } from './lm.js';
+import { chooseCameraWizard } from './preflight.js';
+import { Settings } from './state.js';
+
+export function renderDiag(el, nav) {
+  el.innerHTML = '';
+  const video = h('video', { playsinline: true, muted: true, autoplay: true, class: 'pf-video' });
+  const ov = h('canvas', { class: 'pf-cam pf-overlay' });
+  const info = h('pre', { class: 'diag-pre' }, 'Abriendo cámara…');
+  let tracker = null, timer = null, closed = false, lastRead = null;
+  const ctl = { unmount() { closed = true; clearInterval(timer); if (tracker) tracker.dispose(); el.innerHTML = ''; } };
+  el.append(h('div', { class: 'scroll' },
+    h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('settings') }, icon('back')), h('h2', {}, 'Diagnóstico de cámara')),
+    h('p', { class: 'small muted' }, 'Pon la bola delante y deja la cámara unos segundos. Si algo falla, pulsa “Copiar informe” y pégamelo.'),
+    h('div', { class: 'pf-view', style: 'max-width:720px' }, video, ov),
+    h('div', { class: 'flex mt', style: 'flex-wrap:wrap' },
+      h('button', { class: 'btn primary', onclick: () => copy() }, 'Copiar informe'),
+      h('button', { class: 'btn', onclick: () => { if (tracker) tracker.detector.reset(); } }, 'Buscar bola'),
+      h('button', { class: 'btn', onclick: () => { ctl.unmount(); chooseCameraWizard(() => nav('diag')); } }, 'Elegir cámara'),
+      h('button', { class: 'btn', onclick: () => tracker && tracker.recover() }, 'Reiniciar cámara'),
+    ),
+    info,
+  ));
+  const report = () => {
+    const T = tracker, d = T?.detector, rig = Rig.get() || {};
+    const s = T?.settings || {};
+    const b = d && (d.ball || d.cand);
+    const lines = [
+      `CARRY diagnóstico · ${new Date().toISOString()}`,
+      `Dispositivo: ${navigator.userAgent.replace(/\(KHTML.*$/, '')}`,
+      `Pantalla: ${screen.width}x${screen.height} @${devicePixelRatio} · app instalada: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? 'sí' : 'no'}`,
+      `Montaje: ${KIND_LABEL[rig.kind] || '-'} (${rig.label || '-'}) · fps guardados ${rig.fps || '-'} · ${rig.width || '?'}x${rig.height || '?'} · marca ${rig.ballZone ? 'sí' : 'no'} · referencia ${rig.bgRef ? 'sí' : 'no'}`,
+      `Cámara: ${T?.camLabelRaw || '-'} · config ${T?.config || '-'} · ajustes ${s.width || '?'}x${s.height || '?'} @${s.frameRate ? Math.round(s.frameRate) : '?'} · estado ${T?.track?.readyState || '-'}`,
+      `Capacidades: ${T?.caps ? Object.keys(T.caps).join(', ') : '-'}`,
+      `FPS medidos: ${T?.fpsMeas ? T.fpsMeas.toFixed(1) : '-'} · fotogramas ${T?.frameCount || 0} · pantalla encendida: ${T?.awake ? 'sí' : 'no'}`,
+      `Imagen: luz media ${T?.stats ? T.stats.meanLuma.toFixed(0) : '-'} · movimiento ${T?.stats ? T.stats.motion.toFixed(1) : '-'} · ruido ${d?.lastNoise ? d.lastNoise.toFixed(1) : '-'} · resolución de trabajo ${T?.canvas.width}x${T?.canvas.height}`,
+      `Detector: ${d?.state || '-'} · estable ${d?.stableCount ?? '-'} · radio esperado ${d?.cfg.expR ? d.cfg.expR.toFixed(1) : '-'} · mano ${Settings.data.targetDir}`,
+      `Bola: ${b ? `x ${b.x.toFixed(0)} y ${b.y.toFixed(0)} r ${b.r.toFixed(2)} px · contraste ${b.contrast?.toFixed(0)} · fondo ${b.bg ?? '-'} · pico ${b.peak ?? '-'}` : 'no detectada'}`,
+      `Exposición aprendida: ${LEARN.exposure ? '1/' + Math.round(1 / LEARN.exposure) + ' s' : '-'}`,
+      `Última lectura: ${lastRead ? (lastRead.ok ? `${lastRead.ballSpeed.toFixed(1)} m/s · ${lastRead.vla.toFixed(1)}° · ${lastRead.detections.length} detecciones · conf ${lastRead.confidence.toFixed(2)}` : lastRead.reason || (lastRead.relocated ? 'recolocada' : '?')) : '-'}`,
+      `Error: ${T?.lastError || '-'}`,
+      'Registro:',
+      ...(LiveTracker.LOG || []).slice(-25),
+    ];
+    return lines.join('\n');
+  };
+  const copy = async () => {
+    const t = report();
+    try { await navigator.clipboard.writeText(t); toast('Informe copiado'); }
+    catch { const ta = h('textarea', { style: 'width:100%;height:200px' }); ta.value = t; info.after(ta); ta.select(); toast('Selecciona y copia el texto'); }
+  };
+  const draw = () => {
+    if (!tracker || !video.videoWidth) return;
+    const r = ov.getBoundingClientRect();
+    const dpr = Math.min(devicePixelRatio, 2);
+    ov.width = Math.round(r.width * dpr); ov.height = Math.round(r.height * dpr);
+    const g = ov.getContext('2d');
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const s = Math.min(r.width / vw, r.height / vh);
+    const ox = (r.width - vw * s) / 2 * dpr, oy = (r.height - vh * s) / 2 * dpr;
+    const k = (vw * s * dpr) / tracker.canvas.width;
+    const mirror = tracker.facing === 'user';
+    const X = (x) => (mirror ? ox + vw * s * dpr - x * k : ox + x * k);
+    const d = tracker.detector;
+    const last = tracker.ring?.[tracker.ring.length - 1];
+    // todas las candidatas (amarillo) y la elegida (verde)
+    const f = d.ring[d.ring.length - 1];
+    if (f) {
+      const best = d.findBall(f, d.searchHint || d.lastBallPos || null, { all: true });
+      if (best) {
+        for (const o of best.others || []) { g.strokeStyle = 'rgba(255,176,32,0.8)'; g.lineWidth = 2; g.beginPath(); g.arc(X(o.x), oy + o.y * k, o.r * k + 6, 0, 7); g.stroke(); }
+        g.strokeStyle = '#3ddc84'; g.lineWidth = 3; g.beginPath(); g.arc(X(best.x), oy + best.y * k, best.r * k + 8, 0, 7); g.stroke();
+      }
+    }
+    void last;
+  };
+  (async () => {
+    try {
+      tracker = await startRigTracker(video, { onShot: (m) => { lastRead = m; } });
+      if (closed) { tracker.dispose(); return; }
+      timer = setInterval(() => { info.textContent = report(); draw(); }, 500);
+    } catch (e) {
+      info.textContent = 'No se pudo abrir la cámara:\n' + LiveTracker.explain(e) + '\n\n' + (LiveTracker.LOG || []).join('\n');
+    }
+  })();
+  return ctl;
+}

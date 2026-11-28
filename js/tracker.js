@@ -11,6 +11,8 @@ import { clamp } from './util.js';
 import { FAKE, fakeStream, fakeEnumerate } from './fakecam.js';
 
 const BALL_R_MM = 21.335;
+// Lo que el detector aprende de la cámara durante la sesión (tiempo de exposición)
+export const LEARN = { exposure: 0 };
 
 // Lentes del iPhone 17 Pro (FOV horizontal aprox. en 16:9 apaisado)
 export const LENSES = {
@@ -59,7 +61,7 @@ export class ShotDetector {
       return { state: this.state };
     }
     if (st === 'searching') {
-      const b = this.findBall(frame, this.searchHint || this.lastBallPos);
+      const b = this.findBall(frame, this.searchHint || this.cfg.zone || this.lastBallPos);
       if (b) {
         if (this.cand && Math.hypot(b.x - this.cand.x, b.y - this.cand.y) < Math.max(1.5, b.r * 0.25)) {
           this.stableCount++;
@@ -78,6 +80,7 @@ export class ShotDetector {
     }
     if (st === 'ready') {
       const pres = this.presence(frame, this.ball);
+      frame.pres = pres;
       if (pres < 0.32) this.absentCount++;
       else {
         this.absentCount = 0;
@@ -98,6 +101,13 @@ export class ShotDetector {
       this.post.push(frame);
       if (this.post.length >= this.cfg.postFrames + this.cfg.absentFrames) {
         const shot = this.analyze();
+        // lo que sigue en la zona sin la bola son objetos fijos (marcas, tees, montón de bolas…)
+        if (shot && shot.ok) {
+          const lastF = this.post[this.post.length - 1];
+          const fb = this.findBall(lastF, this.cfg.zone || { x: this.ball.x, y: this.ball.y }, { all: true, noFixtures: true });
+          const fx = fb ? [fb, ...(fb.others || [])] : [];
+          this.fixtures = [...(this.fixtures || []), ...fx.map((o) => ({ x: o.x, y: o.y, r: o.r }))].slice(-12);
+        }
         this.state = 'cooldown';
         this.cooldownUntil = frame.t + 1.6;
         this.searchHint = null;
@@ -127,156 +137,284 @@ export class ShotDetector {
     return clamp(c / Math.max(b.contrast, 12), -1, 2);
   }
 
-  // Búsqueda de una bola: blob brillante y circular
-  findBall(f, hint) {
+  // ── Búsqueda de la bola quieta ──
+  // Umbral LOCAL (respecto al entorno inmediato): funciona con sombras, luz
+  // desigual y fondos claros u oscuros. Después se filtra por forma, tamaño,
+  // blancura y contraste, y se descartan montones de bolas.
+  findBall(f, hint, opts = {}) {
     const { w, h, luma } = f;
+    const rgb = f.rgba ? f.rgba.data : null;
+    const expR = opts.expR || this.cfg.expR || null; // radio esperado (de la marca guardada)
     let x0, x1, y0, y1;
     if (hint) {
-      const R = Math.max(40, w * 0.06);
-      x0 = Math.max(1, Math.floor(hint.x - R)); x1 = Math.min(w - 2, Math.ceil(hint.x + R));
-      y0 = Math.max(1, Math.floor(hint.y - R)); y1 = Math.min(h - 2, Math.ceil(hint.y + R));
+      const R = Math.max(48, (expR || 8) * 9, w * 0.05);
+      x0 = Math.floor(hint.x - R); x1 = Math.ceil(hint.x + R); y0 = Math.floor(hint.y - R); y1 = Math.ceil(hint.y + R);
     } else {
-      // zona por defecto: mitad inferior, banda central
-      x0 = Math.floor(w * 0.08); x1 = Math.floor(w * 0.92); y0 = Math.floor(h * 0.45); y1 = Math.floor(h * 0.97);
+      x0 = Math.floor(w * 0.04); x1 = Math.floor(w * 0.96); y0 = Math.floor(h * 0.3); y1 = Math.floor(h * 0.98);
     }
-    // umbral adaptativo: percentil alto de la zona
-    const hist = new Uint32Array(256);
-    let n = 0;
-    for (let y = y0; y <= y1; y += 2) for (let x = x0; x <= x1; x += 2) { hist[luma[y * w + x]]++; n++; }
-    // valor "pico" (unas pocas muestras bastan: la bola ocupa muy poco de la zona)
-    let acc = 0, pTop = 255;
-    const need = Math.max(3, n * 0.0002);
-    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= need) { pTop = v; break; } }
-    let med = 0; acc = 0;
-    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.5) { med = v; break; } }
-    if (pTop - med < 45) return null;
-    // umbral a media altura entre fondo y bola: el borde queda donde debe (radio correcto)
-    const thr = Math.max(med + 38, Math.round((med + pTop) / 2));
-    // componentes conexas (4-vecindad) con pila
+    const rb = Math.max(5, Math.round((expR || 7) * 2.6)); // radio del fondo local
+    x0 = Math.max(rb + 1, x0); y0 = Math.max(rb + 1, y0); x1 = Math.min(w - rb - 2, x1); y1 = Math.min(h - rb - 2, y1);
+    if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+    // imagen integral del entorno (región ampliada)
+    const ex0 = x0 - rb - 1, ey0 = y0 - rb - 1, ex1 = x1 + rb + 1, ey1 = y1 + rb + 1;
+    const EW = ex1 - ex0 + 1, EH = ey1 - ey0 + 1;
+    const I = new Float64Array((EW + 1) * (EH + 1));
+    for (let y = 0; y < EH; y++) {
+      let row = 0;
+      const ro = (y + ey0) * w + ex0;
+      for (let x = 0; x < EW; x++) { row += luma[ro + x]; I[(y + 1) * (EW + 1) + x + 1] = I[y * (EW + 1) + x + 1] + row; }
+    }
+    const boxMean = (x, y) => {
+      const a = x - ex0 - rb, b = y - ey0 - rb, c = x - ex0 + rb + 1, d = y - ey0 + rb + 1;
+      return (I[d * (EW + 1) + c] - I[b * (EW + 1) + c] - I[d * (EW + 1) + a] + I[b * (EW + 1) + a]) / ((2 * rb + 1) ** 2);
+    };
     const W = x1 - x0 + 1, H = y1 - y0 + 1;
-    const lab = new Int32Array(W * H);
-    let best = null, label = 0;
-    const stack = new Int32Array(W * H);
-    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
-      const li = yy * W + xx;
-      if (lab[li]) continue;
-      if (luma[(yy + y0) * w + xx + x0] < thr) { lab[li] = -1; continue; }
-      label++;
-      let sp = 0; stack[sp++] = li; lab[li] = label;
-      let area = 0, sx = 0, sy = 0, minx = 1e9, maxx = -1, miny = 1e9, maxy = -1, sl = 0;
-      while (sp) {
-        const c = stack[--sp];
-        const cx = c % W, cy = (c / W) | 0;
-        area++; sx += cx; sy += cy; sl += luma[(cy + y0) * w + cx + x0];
-        if (cx < minx) minx = cx; if (cx > maxx) maxx = cx; if (cy < miny) miny = cy; if (cy > maxy) maxy = cy;
-        if (area > 6000) break;
-        const nb = [c - 1, c + 1, c - W, c + W];
-        for (let k = 0; k < 4; k++) {
-          const q = nb[k];
-          if (q < 0 || q >= W * H) continue;
-          if (k === 0 && cx === 0) continue; if (k === 1 && cx === W - 1) continue;
-          if (lab[q]) continue;
-          if (luma[(((q / W) | 0) + y0) * w + (q % W) + x0] >= thr) { lab[q] = label; stack[sp++] = q; }
-          else lab[q] = -1;
-        }
-      }
-      const bw = maxx - minx + 1, bh = maxy - miny + 1;
-      const r = (bw + bh) / 4;
-      if (r < this.cfg.minBallR || r > this.cfg.maxBallR) continue;
-      const aspect = bw / bh;
-      if (aspect < 0.7 || aspect > 1.4) continue;
-      const fill = area / (Math.PI * r * r);
-      if (fill < 0.55 || fill > 1.25) continue;
-      const cxw = sx / area + x0, cyw = sy / area + y0;
-      let score = fill * 2 - Math.abs(1 - aspect) * 2 + (sl / area) / 255;
-      if (hint) score -= Math.hypot(cxw - hint.x, cyw - hint.y) / (w * 0.05);
-      if (!best || score > best.score) best = { x: cxw, y: cyw, r: Math.sqrt(area / Math.PI) * 0.75 + r * 0.25, score, luma: sl / area };
+    const mask = new Uint8Array(W * H);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const v = luma[y * w + x];
+      if (v < 70) continue;
+      const m = boxMean(x, y);
+      if (v - m > Math.max(20, 0.16 * (255 - m))) mask[(y - y0) * W + (x - x0)] = 1;
     }
-    if (!best) return null;
-    // contraste de referencia
-    best.contrast = 1;
-    const tmp = { ...best, contrast: 1 };
-    let sIn = 0, nIn = 0, sOut = 0, nOut = 0;
-    const r = best.r, r2 = r * 1.9;
-    for (let y = Math.max(0, Math.floor(best.y - r2)); y <= Math.min(h - 1, best.y + r2); y++)
-      for (let x = Math.max(0, Math.floor(best.x - r2)); x <= Math.min(w - 1, best.x + r2); x++) {
-        const d = Math.hypot(x - best.x, y - best.y);
-        const v = luma[y * w + x];
-        if (d < r * 0.75) { sIn += v; nIn++; } else if (d > r * 1.35 && d < r2) { sOut += v; nOut++; }
+    const comps = blobs(mask, W, H, x0, y0, luma, w, rgb);
+    const minR = expR ? expR * 0.55 : this.cfg.minBallR, maxR = expR ? expR * 1.8 : this.cfg.maxBallR;
+    const cands = [];
+    for (const c of comps) {
+      const bw = c.maxx - c.minx + 1, bh = c.maxy - c.miny + 1;
+      const rBox = (bw + bh) / 4, rA = Math.sqrt(c.area / Math.PI);
+      if (rA < minR || rA > maxR) continue;
+      const aspect = bw / bh;
+      if (aspect < 0.68 || aspect > 1.47) continue;
+      const fill = c.area / (Math.PI * rBox * rBox);
+      if (fill < 0.55 || fill > 1.3) continue;
+      if (c.chroma > 0.28) continue; // no es blanca (hierba, flores, ropa de color)
+      // objeto fijo conocido (no es una bola nueva)
+      if (!opts.noFixtures && this.fixtures && this.fixtures.some((o) => Math.abs(o.x - c.x) < o.r * 0.6 && Math.abs(o.y - c.y) < o.r * 0.6 && Math.abs(o.r - rA) < o.r * 0.35)) continue;
+      cands.push({ ...c, rA, aspect, fill });
+    }
+    if (!cands.length) return null;
+    // medir contraste y radio fino de cada candidata
+    const out = [];
+    for (const c of cands) {
+      const m = this.measureBall(f, c.x, c.y, c.rA);
+      if (!m || m.contrast < 18) continue;
+      // ¿montón de bolas? (otra candidata parecida muy cerca)
+      const neighbours = cands.filter((o) => o !== c && Math.hypot(o.x - c.x, o.y - c.y) < c.rA * 5 && Math.abs(o.rA - c.rA) < c.rA * 0.5).length;
+      let score = c.fill * 1.5 - Math.abs(1 - c.aspect) * 2 + Math.min(m.contrast, 120) / 60 - c.chroma * 3 - neighbours * 2.5;
+      if (expR) score -= Math.abs(m.r - expR) / expR * 3;
+      if (hint) score -= Math.hypot(m.x - hint.x, m.y - hint.y) / Math.max(12, (expR || 7) * 3);
+      else score -= Math.abs(m.x / w - 0.33) * 1.5 + Math.abs(m.y / h - 0.75) * 1.0; // zona típica sin marca
+      out.push({ ...m, score, luma: m.peak, neighbours });
+    }
+    if (!out.length) return null;
+    out.sort((a, b) => b.score - a.score);
+    const best = out[0];
+    if (opts.all) best.others = out.slice(1, 6);
+    return best;
+  }
+
+  // Centro y radio finos: umbral a ~40% entre fondo (anillo) y pico (bola),
+  // incluye la parte en sombra de la bola y deja el borde donde debe
+  measureBall(f, cx, cy, r0) {
+    const { w, h, luma } = f;
+    const R = r0 * 2.2;
+    const x0 = Math.max(0, Math.floor(cx - R)), x1 = Math.min(w - 1, Math.ceil(cx + R));
+    const y0 = Math.max(0, Math.floor(cy - R)), y1 = Math.min(h - 1, Math.ceil(cy + R));
+    const ring = [], inner = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      const v = luma[y * w + x];
+      if (d > r0 * 1.45 && d < r0 * 2.1) ring.push(v);
+      else if (d < r0 * 0.7) inner.push(v);
+    }
+    if (ring.length < 8 || inner.length < 3) return null;
+    ring.sort((a, b) => a - b); inner.sort((a, b) => a - b);
+    const bg = ring[Math.floor(ring.length * 0.5)];
+    const peak = inner[Math.floor(inner.length * 0.85)];
+    if (peak - bg < 15) return null;
+    const thr = bg + (peak - bg) * 0.38;
+    let n = 0, sx = 0, sy = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (Math.hypot(x - cx, y - cy) > r0 * 1.4) continue;
+      const v = luma[y * w + x];
+      if (v >= thr) {
+        // cobertura parcial del píxel del borde (suaviza el área)
+        const wgt = Math.min(1, (v - thr) / Math.max(6, (peak - bg) * 0.25) + 0.5);
+        n += wgt; sx += x * wgt; sy += y * wgt;
       }
-    tmp.contrast = nIn && nOut ? sIn / nIn - sOut / nOut : 40;
-    if (tmp.contrast < 18) return null;
-    return tmp;
+    }
+    if (n < 4) return null;
+    const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+    return { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: mean(inner) - mean(ring), bg, peak };
+  }
+
+  // Velocidad (px/s) de la cabeza del palo en los fotogramas justo antes del impacto
+  clubSpeed(pre, b, dir, sigma) {
+    if (pre.length < 3) return 0;
+    const ref = pre[0];
+    const { w, h } = ref;
+    const reach = b.r * 60; // ~1,3 m por detrás de la bola
+    const pts = [];
+    for (let k = Math.max(1, pre.length - 3); k < pre.length; k++) {
+      const f = pre[k];
+      const x0 = dir > 0 ? Math.max(0, Math.floor(b.x - reach)) : Math.floor(b.x + b.r);
+      const x1 = dir > 0 ? Math.floor(b.x - b.r) : Math.min(w - 1, Math.ceil(b.x + reach));
+      const y0 = Math.max(0, Math.floor(b.y - b.r * 14)), y1 = Math.min(h - 1, Math.ceil(b.y + b.r * 3));
+      const W = x1 - x0 + 1, H = y1 - y0 + 1;
+      if (W < 4 || H < 4) continue;
+      const mask = new Uint8Array(W * H);
+      const thr = Math.max(14, sigma * 4);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (Math.abs(f.luma[y * w + x] - ref.luma[y * w + x]) > thr) mask[(y - y0) * W + (x - x0)] = 1;
+      const comps = blobs(mask, W, H, x0, y0, f.luma, w, null).filter((c) => c.area > b.r * b.r * 0.8 && c.maxy > b.y - b.r * 6);
+      if (!comps.length) continue;
+      // la parte más adelantada (más cerca de la bola) es la cabeza del palo
+      const lead = comps.reduce((a, c) => ((dir > 0 ? c.maxx : -c.minx) > (dir > 0 ? a.maxx : -a.minx) ? c : a));
+      pts.push({ t: f.t, x: dir > 0 ? lead.maxx : lead.minx, y: lead.maxy });
+    }
+    if (pts.length < 2) return 0;
+    const a = pts[pts.length - 2], c = pts[pts.length - 1];
+    const v = Math.hypot(c.x - a.x, c.y - a.y) / Math.max(1e-3, c.t - a.t);
+    if (v <= b.r * 40) return 0; // solo si es un swing de verdad
+    // instante en que la cabeza del palo llega a la bola
+    const gap = Math.max(0, (b.x - c.x) * dir - b.r);
+    this.clubImpactT = c.t + gap / v;
+    return v;
   }
 
   // ── Análisis tras el impacto ──
+  // La bola en vuelo es una ESTELA (desenfoque) menos brillante que la bola
+  // quieta: se busca por diferencia con la imagen de antes del golpe. El palo
+  // también se mueve, pero la bola siempre va por delante tras el impacto.
   analyze() {
     const b = this.ball;
     const pre = this.pre;
     if (!pre || pre.length < 1) return null;
-    // referencia: el fotograma más antiguo con bola (antes de que llegue el palo)
     const ref = pre[Math.max(0, pre.length - 3)] || pre[0];
     const lastWithBall = pre[pre.length - 1];
+    let safe = pre[0];
+    for (let i = pre.length - 1; i >= 0; i--) if ((pre[i].pres ?? 1) >= 0.72) { safe = pre[i]; break; }
+    const tSafe = safe.t;
     const dir = this.cfg.targetDir === 'right' ? 1 : -1;
-    const frames = this.post; // fotogramas desde el primero sin bola
+    const frames = this.post;
     const { w, h } = ref;
+    const contrastB = Math.max(30, b.contrast || 60);
+    const D = b.r * 2;
+    // ruido de la cámara: diferencia entre dos fotogramas quietos (mediana robusta)
+    let sigma = 4;
+    if (pre.length >= 2) {
+      const A = pre[pre.length - 1].luma, B2 = pre[pre.length - 2].luma, dd = [];
+      for (let i = 0; i < A.length; i += 53) dd.push(Math.abs(A[i] - B2[i]));
+      dd.sort((x, y) => x - y);
+      sigma = Math.max(1.5, dd[Math.floor(dd.length / 2)] * 1.4826);
+    }
+    // umbral sobre la diferencia suavizada 3×3 (el ruido baja ~3 veces, la estela no)
+    const dThr = Math.max(6, (3.4 * sigma) / 3, contrastB * 0.05);
+    this.lastNoise = sigma;
+    // velocidad del palo justo antes del impacto (para no confundirlo con la bola)
+    this.clubImpactT = 0;
+    const clubSpeedPx = this.clubSpeed(pre, b, dir, sigma);
     const detections = [];
-    const ballThr = Math.max(b.luma * 0.62, 110);
-    const prevPositions = [];
+    let prev = null;
+    const cands = [];
     for (let fi = 0; fi < frames.length; fi++) {
       const f = frames[fi];
-      // máscara: diferencia con la referencia + brillo
-      const x0 = dir > 0 ? Math.floor(b.x + b.r * 2.2) : 0;
-      const x1 = dir > 0 ? w - 1 : Math.ceil(b.x - b.r * 2.2);
+      const x0 = dir > 0 ? Math.max(0, Math.floor(b.x + b.r * 1.6)) : 0;
+      const x1 = dir > 0 ? w - 1 : Math.min(w - 1, Math.ceil(b.x - b.r * 1.6));
       const y0 = 0, y1 = Math.min(h - 1, Math.ceil(b.y + b.r * 3));
       const W = x1 - x0 + 1, H = y1 - y0 + 1;
       if (W < 4 || H < 4) continue;
+      // diferencia positiva (algo blanco que no estaba) suavizada 3×3
+      const diff = new Int16Array(W * H);
+      for (let y = y0; y <= y1; y++) {
+        const ro = y * w, rr = (y - y0) * W - x0;
+        for (let x = x0; x <= x1; x++) diff[rr + x] = f.luma[ro + x] - ref.luma[ro + x];
+      }
+      const sm = box3(diff, W, H);
       const mask = new Uint8Array(W * H);
       for (let y = y0; y <= y1; y++) {
-        const ro = y * w;
+        const dy = b.y - y;
         for (let x = x0; x <= x1; x++) {
-          const v = f.luma[ro + x];
-          if (v > ballThr && v - ref.luma[ro + x] > 28) {
-            // cono de lanzamiento: entre −12° y 75°
-            const dx = (x - b.x) * dir, dy = b.y - y;
-            const ang = Math.atan2(dy, dx) * 57.3;
-            if (ang > -12 && ang < 75) mask[(y - y0) * W + (x - x0)] = 1;
-          }
+          const k = (y - y0) * W + (x - x0);
+          if (sm[k] <= dThr) continue;
+          const dx = (x - b.x) * dir;
+          const ang = Math.atan2(dy, dx);
+          if (ang > -0.2 && ang < 1.25) mask[k] = 1;
         }
       }
-      // componentes
-      const blobs = components(mask, W, H, x0, y0, f.luma, w);
-      const minA = Math.PI * b.r * b.r * 0.18, maxA = Math.PI * b.r * b.r * 14;
-      let bestB = null;
-      for (const bl of blobs) {
-        if (bl.area < minA || bl.area > maxA) continue;
-        // ancho de la estela ~ diámetro de bola
-        if (bl.minor > b.r * 4 || bl.minor < b.r * 0.6) continue;
-        const dx = (bl.x - b.x) * dir, dy = b.y - bl.y;
+      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null);
+      const list = [];
+      for (const c of comps) {
+        if (c.area < Math.PI * b.r * b.r * 0.22) continue;
+        if (c.minor < D * 0.45 || c.minor > D * 2.6) continue; // ancho de la estela ≈ diámetro
+        if (c.major > D * 26) continue;
+        const dx = (c.x - b.x) * dir, dy = b.y - c.y;
         const dist = Math.hypot(dx, dy);
-        let score = -Math.abs(bl.minor - b.r * 2) / b.r;
-        // consistencia con detecciones previas: progreso monotónico y alineado
-        if (prevPositions.length) {
-          const p = prevPositions[prevPositions.length - 1];
-          const pd = Math.hypot((p.x - b.x) * dir, b.y - p.y);
-          if (dist <= pd + b.r) continue;
-          const a1 = Math.atan2(b.y - p.y, (p.x - b.x) * dir), a2 = Math.atan2(dy, dx);
-          score -= Math.abs(a1 - a2) * 8;
+        if (dist < b.r * 2) continue;
+        // la estela apunta hacia el origen (si es alargada)
+        const elong = c.major / Math.max(c.minor, 1);
+        if (elong > 1.7) {
+          const angTo = Math.atan2(dy, dx), angS = Math.atan2(-Math.sin(c.angle), Math.cos(c.angle) * dir);
+          let da = Math.abs(angTo - angS) % Math.PI; if (da > Math.PI / 2) da = Math.PI - da;
+          if (da > 0.45) continue;
         }
-        score += Math.min(dist / (b.r * 10), 1);
-        if (!bestB || score > bestB.score) bestB = { ...bl, score };
+        list.push({ ...c, dist, fi, t: f.t });
       }
-      if (bestB) {
-        detections.push({ x: bestB.x, y: bestB.y, t: f.t, minor: bestB.minor, major: bestB.major, angle: bestB.angle, fi });
-        prevPositions.push(bestB);
+      cands.push(list);
+    }
+    // elegir por fotograma: la más adelantada que siga una trayectoria coherente;
+    // con dos posiciones ya hay velocidad: la siguiente debe caer donde se predice
+    let prev2 = null;
+    for (let fi = 0; fi < cands.length; fi++) {
+      const list = cands[fi].slice().sort((a, b2) => b2.dist - a.dist);
+      let pick = null;
+      if (prev && prev2) {
+        const k = (fi - prev.fi) / Math.max(1, prev.fi - prev2.fi);
+        const px = prev.x + (prev.x - prev2.x) * k, py = prev.y + (prev.y - prev2.y) * k;
+        const step = Math.hypot(prev.x - prev2.x, prev.y - prev2.y) * k;
+        const tol = Math.max(b.r * 3, step * 0.28);
+        let bestD = Infinity;
+        for (const c of list) { const d = Math.hypot(c.x - px, c.y - py); if (d < tol && d < bestD) { bestD = d; pick = c; } }
+        if (!pick) break; // la bola ha salido de la imagen
+      } else {
+        const tLoFrame = tSafe;
+        for (const c of list) {
+          if (prev) {
+            // la bola estaba quieta en tLoFrame: desde entonces lleva al menos esta velocidad
+            const vMinPrev = prev.dist / Math.max(1e-3, prev.t - tLoFrame);
+            if (c.dist < prev.dist + vMinPrev * (c.t - prev.t) - b.r * 0.6) continue;
+            // misma recta desde el origen (tolerancia según el ruido de posición)
+            const tolA = Math.atan2(b.r * 1.5, prev.dist) + 0.045;
+            const a1 = Math.atan2(b.y - prev.y, (prev.x - b.x) * dir), a2 = Math.atan2(b.y - c.y, (c.x - b.x) * dir);
+            if (Math.abs(a1 - a2) > tolA) continue;
+          }
+          if (!prev && clubSpeedPx) {
+            // velocidad implícita desde el impacto: la bola va más rápida que el palo
+            const tMid = (pre[pre.length - 1].t + frames[0].t) / 2;
+            const v = c.dist / Math.max(1e-3, c.t - tMid);
+            if (v < clubSpeedPx * 1.08) continue;
+          }
+          if (prev) {
+            if (c.dist <= prev.dist + b.r) continue;
+            const a1 = Math.atan2(b.y - prev.y, (prev.x - b.x) * dir), a2 = Math.atan2(b.y - c.y, (c.x - b.x) * dir);
+            if (Math.abs(a1 - a2) > 0.35) continue;
+          }
+          pick = c; break;
+        }
+      }
+      if (pick) {
+        // longitud de la estela (desenfoque): var = ℓ²/12 + D²/16 a lo largo del eje
+        const varAx = (pick.major / 4) ** 2;
+        const streak = Math.sqrt(Math.max(0, 12 * (varAx - (D * D) / 16)));
+        detections.push({ x: pick.x, y: pick.y, t: pick.t, minor: pick.minor, major: pick.major, angle: pick.angle, fi, streak });
+        prev2 = prev; prev = pick;
       }
     }
     const mmPerPx = BALL_R_MM / b.r;
-    // ¿Bola recolocada a mano? (aparece quieta en otro sitio en los últimos fotogramas)
+    // ¿Bola recolocada a mano? (aparece quieta en otro sitio)
     if (detections.length <= 1) {
       const last = frames[frames.length - 1];
-      const still = this.findBall(last, detections[0] || null);
-      if (still && (!detections[0] || Math.hypot(still.x - detections[0].x, still.y - detections[0].y) < b.r * 1.5)) {
+      const still = this.findBall(last, detections[0] || { x: b.x, y: b.y }, { expR: b.r });
+      if (still && (!detections[0] || Math.hypot(still.x - detections[0].x, still.y - detections[0].y) < b.r * 1.5 || Math.hypot(still.x - b.x, still.y - b.y) < b.r * 1.2)) {
         return { ok: false, relocated: true, reason: 'Bola recolocada', ball: b, refFrame: ref, frames: this.post };
       }
     }
@@ -284,9 +422,10 @@ export class ShotDetector {
     const fps = 1 / Math.max(1e-3, (this.post[this.post.length - 1].t - this.post[0].t) / (this.post.length - 1));
     if (!detections.length) return { ok: false, reason: 'No se encontró la bola tras el impacto', ball: b, fps, refFrame: ref, frames: this.post };
     let vx, vy, conf, t0;
-    if (detections.length >= 2) {
-      // regresión lineal posición vs tiempo (incluye el origen con peso bajo)
-      const pts = detections.map((d) => ({ t: d.t, x: (d.x - b.x) * dir, y: b.y - d.y }));
+    const pts = detections.map((d) => ({ t: d.t, x: (d.x - b.x) * dir, y: b.y - d.y }));
+    let single = detections.length < 2;
+    if (!single) {
+      // recta posición-tiempo (mínimos cuadrados)
       const fit = (key) => {
         const n = pts.length;
         const mt = pts.reduce((s, p) => s + p.t, 0) / n;
@@ -298,52 +437,97 @@ export class ShotDetector {
       };
       const fx = fit('x'), fy = fit('y');
       vx = fx.slope; vy = fy.slope;
-      // tiempo de impacto estimado: cuando la recta pasa por el origen
       t0 = -fx.icpt / (fx.slope || 1);
-      // ángulo: mezcla de la dirección desde el origen (robusta) y la de la recta
-      const angOrigin = Math.atan2(pts[pts.length - 1].y, pts[pts.length - 1].x);
+      // dirección: la recta por el origen (la bola sale del punto de reposo) es muy estable
+      let sxy = 0, sxx = 0;
+      for (const p of pts) { sxy += p.x * p.y; sxx += p.x * p.x; }
+      const angOrigin = Math.atan2(sxy / (sxx || 1), 1);
       const angFit = Math.atan2(vy, vx);
-      const ang = angFit * 0.6 + angOrigin * 0.4;
+      const ang = angOrigin * 0.65 + angFit * 0.35;
       const sp = Math.hypot(vx, vy);
       vx = Math.cos(ang) * sp; vy = Math.sin(ang) * sp;
-      const plausible = t0 > tImpactLo - 0.03 && t0 < tImpactHi + 0.01;
-      conf = clamp(0.55 + 0.15 * detections.length - (plausible ? 0 : 0.3), 0.2, 0.95);
-    } else {
-      const d = detections[0];
-      const dx = (d.x - b.x) * dir, dy = b.y - d.y;
-      t0 = (tImpactLo + tImpactHi) / 2 - (tImpactHi - tImpactLo) * 0.0;
-      const dt = Math.max(d.t - t0, 1e-3);
-      vx = dx / dt; vy = dy / dt;
-      conf = 0.3;
+      const plausible = t0 > tSafe - 0.004 && t0 < pts[0].t;
+      conf = clamp(0.55 + 0.15 * detections.length - (plausible ? 0 : 0.3), 0.2, 0.97);
+      if (!plausible && detections.length === 2) {
+        // dos puntos incoherentes (probablemente el segundo es el palo): seguir con uno solo
+        detections.length = 1; pts.length = 1; single = true;
+      }
+      // aprender el tiempo de exposición de la cámara (sirve cuando solo se ve la bola una vez)
+      const st = detections.map((d) => d.streak).filter((x) => x > D * 0.6);
+      if (st.length && plausible) {
+        const e = st.reduce((a, x) => a + x, 0) / st.length / sp;
+        if (e > 1e-4 && e < 0.03) LEARN.exposure = LEARN.exposure ? LEARN.exposure * 0.6 + e * 0.4 : e;
+      }
+    }
+    if (single) {
+      // una sola posición
+      const p = pts[0], d0 = detections[0];
+      const dirAng = Math.atan2(p.y, p.x);
+      // ángulo: mezcla de la dirección desde el origen y la orientación de la estela
+      let ang = dirAng;
+      if (d0.streak > D * 0.8) {
+        let sa = Math.atan2(-Math.sin(d0.angle), Math.cos(d0.angle) * dir);
+        if (Math.abs(sa - dirAng) > Math.PI / 2) sa += sa < dirAng ? Math.PI : -Math.PI;
+        ang = dirAng * 0.6 + sa * 0.4;
+      }
+      let spd;
+      const dist = Math.hypot(p.x, p.y);
+      // la bola estaba quieta en tImpactLo: velocidad mínima posible
+      const vMin = dist / Math.max(1e-3, p.t - tSafe);
+      const cands2 = [];
+      // 1) longitud de la estela con el tiempo de exposición aprendido
+      if (LEARN.exposure && d0.streak > D * 0.6) cands2.push({ v: d0.streak / LEARN.exposure, c: 0.62, how: 'estela' });
+      // 2) instante del impacto por la cabeza del palo
+      if (this.clubImpactT && this.clubImpactT > tSafe - 0.004 && this.clubImpactT < p.t - 0.002) cands2.push({ v: dist / (p.t - this.clubImpactT), c: 0.55, how: 'palo' });
+      // 3) velocidad del palo × smash típico
+      if (clubSpeedPx) cands2.push({ v: clubSpeedPx * 1.3, c: 0.45, how: 'smash' });
+      const valid = cands2.filter((k) => k.v >= vMin * 0.92 && k.v <= vMin * 4);
+      if (valid.length) {
+        // media ponderada de las estimaciones que encajan
+        const sw = valid.reduce((a, k) => a + k.c, 0);
+        spd = valid.reduce((a, k) => a + k.v * k.c, 0) / sw;
+        conf = Math.min(0.8, Math.max(...valid.map((k) => k.c)) + 0.08 * (valid.length - 1));
+      } else {
+        // sin más información: impacto a mitad del intervalo (lectura dudosa)
+        t0 = (tImpactLo + tImpactHi) / 2;
+        spd = Math.min(dist / Math.max(p.t - t0, 1e-3), vMin * 2);
+        conf = 0.3;
+      }
+      spd = Math.max(spd, vMin);
+      vx = Math.cos(ang) * spd; vy = Math.sin(ang) * spd;
     }
     const speedPx = Math.hypot(vx, vy);
-    let ballSpeed = (speedPx * mmPerPx) / 1000; // m/s en el plano de la imagen
+    if (clubSpeedPx && speedPx < clubSpeedPx * 1.08) {
+      return { ok: false, reason: 'Solo se vio el palo: la bola iba demasiado rápida o con poca luz', ball: b, fps, refFrame: ref, frames: this.post, clubSpeed: clubSpeedPx * mmPerPx / 1000 };
+    }
+    let ballSpeed = (speedPx * mmPerPx) / 1000;
     const vla = Math.atan2(vy, vx) * 57.2958;
-    // Dirección horizontal (experimental): variación del tamaño aparente
     let hla = 0;
     if (this.cfg.estimateHLA && detections.length >= 2) {
       const fpx = (w / 2) / Math.tan((this.cfg.hfov * Math.PI) / 360);
       const Z0 = (fpx * BALL_R_MM) / b.r;
       const last = detections[detections.length - 1];
-      const rLast = last.minor / 2;
-      const Z1 = (fpx * BALL_R_MM) / Math.max(rLast, 0.5);
+      const Z1 = (fpx * BALL_R_MM) / Math.max(last.minor / 2, 0.5);
       const X1 = ((last.x - b.x) * dir * Z1) / fpx;
-      // hacia la cámara (Z menor) → sale "hacia" el fotógrafo
       hla = clamp((Math.atan2(Z0 - Z1, X1) * 57.3) * 0.5, -12, 12);
-      // la componente fuera del plano aumenta la velocidad real
       ballSpeed /= Math.cos(hla / 57.3);
     }
-    return {
-      ok: true,
-      ballSpeed, vla, hla, confidence: conf,
-      detections, ball: b, mmPerPx, fps, t0,
-      refFrame: ref, frames: this.post,
-    };
+    // con pocos fotogramas por segundo la lectura es menos fiable
+    if (fps < 40) conf = Math.max(0.15, conf - 0.25);
+    return { ok: true, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, refFrame: ref, frames: this.post };
   }
 }
 
-// Componentes conexas sobre una máscara, con momentos para orientación
-function components(mask, W, H, ox, oy) {
+// Media 3×3 (suaviza ruido de sensor)
+function box3(src, W, H) {
+  const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) { const o = y * W; for (let x = 1; x < W - 1; x++) tmp[o + x] = (src[o + x - 1] + src[o + x] + src[o + x + 1]) / 3; }
+  for (let y = 1; y < H - 1; y++) { const o = y * W; for (let x = 0; x < W; x++) out[o + x] = (tmp[o + x - W] + tmp[o + x] + tmp[o + x + W]) / 3; }
+  return out;
+}
+
+// Componentes conexas con momentos (orientación), brillo y croma (blancura)
+function blobs(mask, W, H, ox, oy, luma, lw, rgb) {
   const lab = new Int32Array(W * H);
   const out = [];
   const stack = new Int32Array(W * H);
@@ -352,12 +536,17 @@ function components(mask, W, H, ox, oy) {
     if (!mask[i] || lab[i]) continue;
     label++;
     let sp = 0; stack[sp++] = i; lab[i] = label;
-    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0;
+    let minx = 1e9, maxx = -1, miny = 1e9, maxy = -1;
     while (sp) {
       const c = stack[--sp];
       const x = c % W, y = (c / W) | 0;
       n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
-      if (n > 20000) break;
+      if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
+      const gi = (y + oy) * lw + x + ox;
+      sl += luma[gi];
+      if (rgb && (n & 1)) { const j = gi * 4; const mx = Math.max(rgb[j], rgb[j + 1], rgb[j + 2]), mn = Math.min(rgb[j], rgb[j + 1], rgb[j + 2]); sc += (mx - mn) / Math.max(mx, 1); nc++; }
+      if (n > 40000) break;
       if (x > 0 && mask[c - 1] && !lab[c - 1]) { lab[c - 1] = label; stack[sp++] = c - 1; }
       if (x < W - 1 && mask[c + 1] && !lab[c + 1]) { lab[c + 1] = label; stack[sp++] = c + 1; }
       if (y > 0 && mask[c - W] && !lab[c - W]) { lab[c - W] = label; stack[sp++] = c - W; }
@@ -367,10 +556,11 @@ function components(mask, W, H, ox, oy) {
     const mx = sx / n, my = sy / n;
     const cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
     const tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
-    const l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - det)), l2 = tr / 2 - Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     out.push({
-      x: mx + ox, y: my + oy, area: n,
-      major: Math.sqrt(Math.max(l1, 0)) * 4, minor: Math.sqrt(Math.max(l2, 0)) * 4,
+      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: nc ? sc / nc : 0,
+      minx: minx + ox, maxx: maxx + ox, miny: miny + oy, maxy: maxy + oy,
+      major: Math.sqrt(Math.max(tr / 2 + disc, 0)) * 4, minor: Math.sqrt(Math.max(tr / 2 - disc, 0)) * 4,
       angle: 0.5 * Math.atan2(2 * cxy, cxx - cyy),
     });
   }
@@ -411,49 +601,181 @@ export class LiveTracker {
     } catch { return []; }
   }
 
-  async start({ deviceId, facing = 'environment', fps = 60, height = 1080 } = {}) {
-    this.stop();
-    const constraints = {
-      audio: false,
-      video: {
-        ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing }),
-        frameRate: { ideal: fps, min: 24 },
-        height: { ideal: height },
-        width: { ideal: Math.round((height * 16) / 9) },
-        resizeMode: 'none',
-      },
-    };
-    let stream;
-    if (FAKE) stream = fakeStream(deviceId);
-    else try { stream = await navigator.mediaDevices.getUserMedia(constraints); }
-    catch (e) {
-      // reintentar con restricciones mínimas
-      stream = await navigator.mediaDevices.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing }, audio: false });
+  // Errores de cámara traducidos a algo que se pueda arreglar
+  static explain(e) {
+    const n = e && (e.name || '');
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Permiso de cámara denegado. Actívalo en Ajustes › Apps › Safari › Cámara › Permitir y vuelve a abrir CARRY.';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No encuentro esa cámara. Pulsa “Elegir cámara” para buscarla otra vez.';
+    if (n === 'NotReadableError' || n === 'AbortError') return 'La cámara está ocupada por otra app (Cámara, FaceTime…). Ciérrala y vuelve a intentarlo.';
+    if (!navigator.mediaDevices?.getUserMedia) return 'Este navegador no da acceso a la cámara. Abre CARRY con Safari desde su dirección https.';
+    return 'No se pudo abrir la cámara (' + (n || e?.message || 'error') + ').';
+  }
+
+  // Abre la cámara probando configuraciones de mejor a peor (60 fps es lo que importa)
+  async openWithLadder({ deviceId, facing, height = 1080 }) {
+    if (FAKE) return { stream: fakeStream(deviceId), cfg: 'simulada' };
+    const sel = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: facing || 'environment' };
+    const ladder = [
+      { ...sel, width: { ideal: Math.round(height * 16 / 9) }, height: { ideal: height }, frameRate: { ideal: 60 } },
+      { ...sel, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
+      { ...sel, frameRate: { ideal: 60 } },
+      { ...sel },
+    ];
+    if (deviceId) ladder.push({ facingMode: facing || 'environment' });
+    let lastErr = null;
+    for (const v of ladder) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: v });
+        return { stream, cfg: JSON.stringify(v.height?.ideal ? `${v.height.ideal}p` : v.facingMode || 'default') };
+      } catch (e) {
+        lastErr = e;
+        this.log('getUserMedia ' + (e.name || '') + ' ' + (e.message || ''));
+        if (e.name === 'NotAllowedError' || e.name === 'SecurityError') break; // sin permiso no hay más que probar
+        await new Promise((r) => setTimeout(r, 150));
+      }
     }
+    throw lastErr || new Error('sin cámara');
+  }
+
+  log(msg) {
+    const L = (LiveTracker.LOG ||= []);
+    L.push(new Date().toLocaleTimeString() + ' ' + msg);
+    while (L.length > 60) L.shift();
+  }
+
+  async start({ deviceId, facing = 'environment', height = 1080 } = {}) {
+    this.stop();
+    this.startOpts = { deviceId, facing, height };
+    const { stream, cfg } = await this.openWithLadder({ deviceId, facing, height });
+    await this.attach(stream);
+    this.config = cfg;
+    // si da menos de 45 fps a 1080p, probar 720p a 60 fps (más fotogramas = mejor lectura)
+    if (!FAKE && height >= 1080) {
+      const fps = await this.measureFps(900);
+      if (fps && fps < 45) {
+        this.log(`1080p da ${fps.toFixed(0)} fps → pruebo 720p`);
+        const old = this.stream;
+        try {
+          const alt = await this.openWithLadder({ deviceId, facing, height: 720 });
+          old.getTracks().forEach((t) => t.stop());
+          await this.attach(alt.stream);
+          const fps2 = await this.measureFps(900);
+          this.config = alt.cfg;
+          if (fps2 + 4 < fps) {
+            // peor: volver a la original
+            this.log(`720p da ${fps2.toFixed(0)} fps → vuelvo a 1080p`);
+            const back = await this.openWithLadder({ deviceId, facing, height: 1080 });
+            this.stream.getTracks().forEach((t) => t.stop());
+            await this.attach(back.stream);
+            this.config = back.cfg;
+          }
+        } catch (e) { this.log('720p falló: ' + (e.name || e.message)); }
+      }
+    }
+    this.watch();
+    LiveTracker.ACTIVE?.add(this);
+    return this.settings;
+  }
+
+  async attach(stream) {
     this.stream = stream;
     const track = stream.getVideoTracks()[0];
     this.track = track;
-    // Intentar subir FPS si la cámara lo permite
     try {
       const caps = track.getCapabilities ? track.getCapabilities() : {};
-      if (caps.frameRate && caps.frameRate.max) {
-        await track.applyConstraints({ frameRate: { ideal: Math.min(fps, caps.frameRate.max) } });
-      }
+      this.caps = caps;
+      if (caps.frameRate && caps.frameRate.max) await track.applyConstraints({ frameRate: { ideal: Math.min(60, caps.frameRate.max) } });
+      // enfoque y exposición continuos si el navegador lo permite
+      const adv = {};
+      if (caps.focusMode?.includes?.('continuous')) adv.focusMode = 'continuous';
+      if (caps.exposureMode?.includes?.('continuous')) adv.exposureMode = 'continuous';
+      if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] }).catch(() => {});
     } catch {}
     this.settings = track.getSettings ? track.getSettings() : {};
-    this.video.srcObject = stream;
-    this.video.muted = true;
-    this.video.playsInline = true;
-    await this.video.play();
+    this.camLabelRaw = track.label;
+    const v = this.video;
+    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+    v.srcObject = stream;
+    try { await v.play(); } catch (e) { this.log('play() ' + e.name); }
+    // esperar a tener dimensiones
+    for (let i = 0; i < 40 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 50));
     this.running = true;
+    this.fpsMeas = 0; this._last = 0;
     this.loop();
-    return this.settings;
+    track.onended = () => { this.log('la cámara se ha cortado'); this.recover(); };
+  }
+
+  // fps reales medidos con los fotogramas que llegan
+  measureFps(ms = 1000) {
+    const v = this.video;
+    return new Promise((res) => {
+      if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return setTimeout(() => res(this.fpsMeas || 0), ms);
+      const ts = [];
+      const end = performance.now() + ms;
+      const cb = (now) => { ts.push(now); if (now < end) v.requestVideoFrameCallback(cb); else res(ts.length > 3 ? (ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000) : 0); };
+      v.requestVideoFrameCallback(cb);
+      setTimeout(() => res(ts.length > 3 ? (ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000) : 0), ms + 600);
+    });
+  }
+
+  // Vigilancia: pantalla siempre encendida y recuperación si iOS corta la cámara
+  watch() {
+    this.keepAwake();
+    if (!this._vis) {
+      this._vis = () => {
+        if (document.visibilityState === 'visible' && this.running !== 'stopped') {
+          this.keepAwake();
+          const dead = !this.track || this.track.readyState === 'ended' || this.video.paused || !this.video.srcObject;
+          if (dead) this.recover();
+        }
+      };
+      document.addEventListener('visibilitychange', this._vis);
+    }
+    // vigilante de fotogramas: si dejan de llegar 2,5 s, reiniciar
+    clearInterval(this._wd);
+    this._wd = setInterval(() => {
+      if (!this.running) return;
+      if (document.visibilityState !== 'visible') return;
+      if (this._lastFrameWall && performance.now() - this._lastFrameWall > 2500) { this.log('sin fotogramas 2,5 s'); this.recover(); }
+    }, 1000);
+  }
+  async keepAwake() {
+    try {
+      if ('wakeLock' in navigator && (!this.wakeLock || this.wakeLock.released)) {
+        this.wakeLock = await navigator.wakeLock.request('screen');
+        this.awake = true;
+        this.wakeLock.addEventListener?.('release', () => { this.awake = false; });
+      }
+    } catch (e) { this.awake = false; this.log('wakeLock ' + (e.name || e.message)); }
+  }
+  async recover() {
+    if (this._recovering || this.running === 'stopped') return;
+    this._recovering = true;
+    try {
+      this.log('reiniciando cámara…');
+      const o = this.startOpts || {};
+      if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+      const { stream } = await this.openWithLadder(o);
+      await this.attach(stream);
+      this.detector.state = this.detector.state === 'ready' ? 'searching' : this.detector.state;
+      this.onRecover && this.onRecover();
+    } catch (e) { this.lastError = LiveTracker.explain(e); this.log('no se pudo reiniciar: ' + (e.name || e.message)); }
+    this._recovering = false;
   }
 
   stop() {
     this.running = false;
+    this._gen = (this._gen || 0) + 1; // invalida bucles anteriores
+    clearInterval(this._wd);
     if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
     if (this.video) this.video.srcObject = null;
+  }
+  dispose() {
+    this.stop();
+    this.running = 'stopped';
+    LiveTracker.ACTIVE?.delete(this);
+    if (this._vis) document.removeEventListener('visibilitychange', this._vis);
+    try { this.wakeLock && this.wakeLock.release(); } catch {}
   }
 
   async setTorch(on) {
@@ -465,11 +787,13 @@ export class LiveTracker {
 
   loop() {
     const v = this.video;
+    const gen = (this._gen = (this._gen || 0) + 1); // un único bucle vivo
     const useRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
     const step = (now, meta) => {
-      if (!this.running) return;
+      if (!this.running || gen !== this._gen) return;
+      this._lastFrameWall = performance.now();
       const t = meta && meta.mediaTime != null ? (meta.captureTime ? meta.captureTime / 1000 : meta.mediaTime) : now / 1000;
-      this.processFrame(t);
+      try { this.processFrame(t); } catch (e) { this.log('error procesando: ' + e.message); }
       if (useRVFC) v.requestVideoFrameCallback(step);
       else requestAnimationFrame((n) => step(n));
     };
@@ -481,6 +805,21 @@ export class LiveTracker {
     const v = this.video;
     const vw = v.videoWidth, vh = v.videoHeight;
     if (!vw || !vh) return;
+    // bola pequeña (trípode lejos): subir la resolución de análisis para medir mejor la escala
+    const dc = this.detector.cand || this.detector.ball;
+    if (this.detector.state === 'searching' && dc && dc.r < 5.2 && this.workW < Math.min(1920, vw) && !this._upscaled) {
+      const k = Math.min(1920, vw) / this.workW;
+      this.workW = Math.min(1920, vw);
+      this._upscaled = true;
+      const hnt = this.detector.searchHint || { x: dc.x, y: dc.y };
+      this.detector.reset();
+      this.detector.setSearchHint(hnt.x * k, hnt.y * k);
+      if (this.detector.cfg.expR) this.detector.cfg.expR *= k;
+      if (this.detector.cfg.zone) this.detector.cfg.zone = { x: this.detector.cfg.zone.x * k, y: this.detector.cfg.zone.y * k };
+      this.detector.fixtures = null;
+      this.log(`bola pequeña (${dc.r.toFixed(1)} px): análisis a ${this.workW} px`);
+      return;
+    }
     const scale = Math.min(1, this.workW / vw);
     const w = Math.round(vw * scale), h = Math.round(vh * scale);
     if (this.canvas.width !== w) { this.canvas.width = w; this.canvas.height = h; }
@@ -496,8 +835,8 @@ export class LiveTracker {
       this.stats = { meanLuma: sum / n, motion: prev ? mot / n : 0 };
       this._prevLuma = luma;
     }
-    // conservar color de algunos fotogramas para la repetición
-    if (this.detector.state !== 'searching') frame.rgba = img;
+    // color: para comprobar que la bola es blanca y para la repetición
+    frame.rgba = img;
     // FPS medido
     if (this._last) {
       const dt = t - this._last;
@@ -678,4 +1017,13 @@ export class ImpactListener {
     if (this.ac) this.ac.close();
     this.ac = null;
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.__explain = (e) => LiveTracker.explain(e);
+  // Safari solo concede "pantalla siempre encendida" tras un toque: pedirlo en cada toque
+  LiveTracker.ACTIVE = new Set();
+  const wake = () => { for (const t of LiveTracker.ACTIVE) if (t.running === true && !t.awake) t.keepAwake(); };
+  document.addEventListener('pointerdown', wake, true);
+  document.addEventListener('touchend', wake, true);
 }
