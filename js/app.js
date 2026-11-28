@@ -1,0 +1,413 @@
+// ─────────────────────────────────────────────────────────────
+//  CARRY · Aplicación: navegación, inicio, selección de campo,
+//  ajustes y estadísticas
+// ─────────────────────────────────────────────────────────────
+import { h, $, Units, mean, std, fmtDate, rng, makeNoise } from './util.js';
+import { Settings, Shots, Rounds, Records } from './state.js';
+import { COURSES, THEMES, TEES, TIMES, ARCH, courseLayout } from './course.js';
+import { LaunchMonitor, exportCSV, startRigTracker } from './lm.js';
+import { Preflight, chooseCameraWizard } from './preflight.js';
+import { Rig, KIND_LABEL } from './rig.js';
+import { renderGuide } from './guide.js';
+import { PlayMode, PCOLORS } from './play.js';
+import { modal, toast, seg, toggle, row, select, icon } from './ui.js';
+import { unlockAudio, setVoice, setSoundEnabled, sfxUI } from './audio.js';
+import { drawSide, drawTop, clubColor } from './charts.js';
+import { CLUB_IDS, clubById } from './clubs.js';
+
+const screens = {};
+let current = null, currentCtl = null;
+
+function getScreen(id) {
+  if (!screens[id]) { const el = h('div', { class: 'screen', id }); document.body.append(el); screens[id] = el; }
+  return screens[id];
+}
+
+export function nav(id, params) {
+  sfxUI();
+  if (currentCtl && currentCtl.unmount && current !== id) { try { currentCtl.unmount(); } catch {} }
+  currentCtl = null;
+  for (const s of Object.values(screens)) s.classList.remove('active');
+  const el = getScreen(id);
+  el.classList.add('active');
+  current = id;
+  window.__carry = { nav, get ctl() { return currentCtl; } };
+  if (id === 'home') renderHome(el);
+  else if (id === 'courses') renderCourses(el, params);
+  else if (id === 'settings') renderSettings(el);
+  else if (id === 'stats') renderStats(el);
+  else if (id === 'setup') { currentCtl = renderSetup(el); }
+  else if (id === 'guide') { renderGuide(el, nav, params?.back || 'home'); Settings.set('seenGuide', true); }
+  else if (id === 'lm') { currentCtl = new LaunchMonitor(el, nav); currentCtl.mount(); }
+  else if (id === 'play') { currentCtl = new PlayMode(el, nav, params); currentCtl.mount(); }
+  // modo horizontal recomendado en simulador
+  if ((id === 'play' || id === 'lm') && window.screen.orientation?.lock) window.screen.orientation.lock('landscape').catch(() => {});
+}
+
+// ── Arte de las tarjetas ──
+const ART = {
+  lm: `<svg viewBox="0 0 150 150"><defs><radialGradient id="gb" cx="35%" cy="30%"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#b8c0bd"/></radialGradient></defs>
+  <path d="M10 125 Q70 10 140 60" stroke="#ff5a1f" stroke-width="4" fill="none" stroke-linecap="round" stroke-dasharray="1 9"/>
+  <path d="M10 125 Q60 30 112 42" stroke="#ff5a1f" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <circle cx="112" cy="42" r="12" fill="url(#gb)"/>
+  <rect x="18" y="100" width="34" height="22" rx="5" fill="#222" stroke="#555"/><circle cx="27" cy="111" r="5" fill="#111" stroke="#ff5a1f"/></svg>`,
+  play: `<svg viewBox="0 0 150 150"><ellipse cx="80" cy="110" rx="60" ry="22" fill="#3a8f3e"/><ellipse cx="80" cy="108" rx="40" ry="13" fill="#57b84e"/>
+  <path d="M82 108 V40" stroke="#eee" stroke-width="3"/><path d="M82 40 L114 50 L82 60 Z" fill="#e0262b"/>
+  <ellipse cx="82" cy="108" rx="4" ry="1.6" fill="#111"/><circle cx="40" cy="120" r="3" fill="#fff"/></svg>`,
+  range: `<svg viewBox="0 0 150 150"><path d="M0 120 L150 90 L150 150 L0 150Z" fill="#2c6a34"/>
+  ${[30, 60, 95, 125].map((x, i) => `<path d="M${x} ${115 - i * 7} V${85 - i * 7}" stroke="#fff" stroke-width="2"/><path d="M${x} ${85 - i * 7} l12 4 -12 4z" fill="#e0262b"/>`).join('')}
+  <path d="M10 125 Q60 20 120 80" stroke="#ffb020" stroke-width="3" fill="none"/></svg>`,
+  stats: `<svg viewBox="0 0 150 150">${[30, 55, 80, 105].map((x, i) => `<rect x="${x}" y="${110 - (i + 1) * 18}" width="16" height="${(i + 1) * 18}" rx="3" fill="${['#4aa3ff', '#3ddc84', '#ffb020', '#ff5a1f'][i]}"/>`).join('')}</svg>`,
+};
+
+function setupCard() {
+  const rig = Rig.get();
+  const ok = rig && rig.deviceId && rig.ballZone;
+  return h('button', { class: 'card setup', style: 'min-height:auto;margin-top:14px;width:100%', onclick: () => nav('setup') },
+    h('span', { class: 'tag', style: `color:${ok ? '#3ddc84' : '#ffb020'}` }, ok ? '✓ Trípode preparado' : '● Primer paso'),
+    h('h3', {}, 'Preparar cámara y trípode'),
+    h('p', { style: 'max-width:none' }, ok ? `${rig.label} · ${rig.fps} fps · bola en su sitio. Repite si mueves el trípode.` : 'Elige la mejor cámara del iPhone y coloca la bola con ayuda de la voz. Solo hace falta una vez.'));
+}
+
+// Pantalla de montaje: elegir cámara + preparación guiada
+function renderSetup(el) {
+  el.innerHTML = '';
+  const video = h('video', { playsinline: true, muted: true, autoplay: true, style: 'position:absolute;width:2px;height:2px;opacity:0' });
+  el.append(video, h('div', { class: 'loader' }, h('div', { class: 'ball' }), h('div', { class: 't' }, 'Preparando la cámara…')));
+  unlockAudio();
+  let tracker = null, pf = null, closed = false;
+  const ctl = { unmount() { closed = true; if (pf) pf.close(); if (tracker) tracker.stop(); el.innerHTML = ''; } };
+  const begin = async (forceChoose) => {
+    if (forceChoose) await new Promise((res) => chooseCameraWizard(res));
+    if (closed) return;
+    try { tracker = await startRigTracker(video, {}); }
+    catch (e) { toast('No se pudo abrir la cámara: revisa el permiso en Ajustes › Apps › Safari › Cámara', 4000); nav('home'); return; }
+    if (closed) { tracker.stop(); return; }
+    pf = new Preflight({
+      tracker, video, title: 'Preparar cámara y trípode',
+      onDone: (ok) => { pf = null; if (tracker) tracker.stop(); tracker = null; if (ok) toast('Montaje guardado: la próxima vez la bola se busca en ese sitio', 3000); if (!closed) nav('home'); },
+      onChangeCamera: () => { pf.close(); },
+    });
+    // "Elegir cámara" desde la preparación: volver a elegir
+    pf.onChangeCamera = () => { const p0 = pf; pf = null; p0.onDone = null; p0.close(); tracker.stop(); tracker = null; begin(true); };
+  };
+  begin(!Rig.get()?.deviceId);
+  return ctl;
+}
+
+function renderHome(el) {
+  el.innerHTML = '';
+  const rounds = Rounds.all().filter((r) => r.done);
+  const shots = Shots.all();
+  const best = rounds.length ? Math.min(...rounds.map((r) => Object.values(r.scores).reduce((a, b) => a + b, 0) - r.holes.length * 3)) : null;
+  el.append(h('div', { class: 'scroll' },
+    h('div', { class: 'hero' }, h('div', { class: 'logo' }), h('div', { class: 'brand' }, 'CARRY', h('small', {}, 'Launch monitor · Simulador par 3'))),
+    h('div', { class: 'cards' },
+      h('button', { class: 'card lm', onclick: () => nav('lm') }, h('div', { class: 'art', html: ART.lm }), h('span', { class: 'tag' }, 'Cámara'), h('h3', {}, 'Launch Monitor'), h('p', {}, 'Pon el iPhone en el trípode: velocidad, salida, carry y total de cada bola.')),
+      h('button', { class: 'card play', onclick: () => nav('courses') }, h('div', { class: 'art', html: ART.play }), h('span', { class: 'tag' }, `Bola real · ${COURSES.length} campos · ${COURSES.length * 18} hoyos`), h('h3', {}, 'Jugar campo par 3'), h('p', {}, 'Golpeas bolas de verdad delante del iPhone y juegas el hoyo en 3D, como en un simulador.')),
+      h('button', { class: 'card range', onclick: () => nav('play', { mode: 'range', source: Settings.data.shotSource }) }, h('div', { class: 'art', html: ART.range }), h('span', { class: 'tag' }, 'Prácticas'), h('h3', {}, 'Campo de prácticas 3D'), h('p', {}, 'Dianas de 50 a 240 m con trazador y dispersión.')),
+      h('button', { class: 'card stats', onclick: () => nav('stats') }, h('div', { class: 'art', html: ART.stats }), h('span', { class: 'tag' }, `${shots.length} golpes · ${rounds.length} rondas`), h('h3', {}, 'Mis datos'), h('p', {}, best != null ? `Mejor ronda: ${best === 0 ? 'par' : best > 0 ? '+' + best : best}. Distancias por palo.` : 'Distancias por palo, dispersión y rondas.')),
+    ),
+    setupCard(),
+    h('div', { class: 'home-foot' },
+      h('button', { class: 'btn primary', onclick: () => nav('guide') }, '📖 Cómo usar'),
+      h('button', { class: 'btn', onclick: () => nav('settings') }, icon('gear'), 'Ajustes'),
+      h('button', { class: 'btn', onclick: () => showInstallHelp() }, 'Instalar en el iPhone'),
+    ),
+    h('p', { class: 'small muted center mt' }, 'Optimizado para iPhone 17 Pro · Usa el móvil en horizontal para jugar'),
+  ));
+}
+
+// ── Miniatura procedural para cada campo ──
+function paintCourseArt(canvas, course) {
+  const th = THEMES[course.theme];
+  const w = (canvas.width = 640), hh = (canvas.height = 300);
+  const g = canvas.getContext('2d');
+  const SKY = {
+    midday: ['#5d9fe0', '#cfe6f6'], morning: ['#8fb4d6', '#f2e6d8'], afternoon: ['#6fa8dc', '#e2eef4'],
+    golden: ['#5b7fb8', '#f7c98c'], sunset: ['#3d4f86', '#ff9e63'], overcast: ['#8e9aa6', '#d2d8dc'],
+  };
+  const [s1, s2] = SKY[course.time] || SKY.afternoon;
+  const sky = g.createLinearGradient(0, 0, 0, hh * 0.7);
+  sky.addColorStop(0, s1); sky.addColorStop(1, s2);
+  g.fillStyle = sky; g.fillRect(0, 0, w, hh);
+  // sol
+  const tm = TIMES[course.time] || TIMES.afternoon;
+  if (course.time !== 'overcast') {
+    const sy = 190 - tm.elevation * 2.4, sxp = w * (0.15 + ((tm.azimuth % 360) / 360) * 0.7);
+    const sg = g.createRadialGradient(sxp, sy, 0, sxp, sy, 90);
+    sg.addColorStop(0, 'rgba(255,250,230,0.95)'); sg.addColorStop(0.12, 'rgba(255,230,170,0.6)'); sg.addColorStop(1, 'rgba(255,220,160,0)');
+    g.fillStyle = sg; g.fillRect(0, 0, w, hh);
+  }
+  const n = makeNoise(course.seed);
+  const r = rng(course.seed + 'art');
+  // nubes
+  g.fillStyle = course.time === 'sunset' ? 'rgba(255,190,150,0.5)' : 'rgba(255,255,255,0.55)';
+  for (let i = 0; i < 6 * (tm.clouds + 0.3); i++) { const x = r() * w, y = 20 + r() * 80; for (let k = 0; k < 5; k++) { g.beginPath(); g.ellipse(x + k * 18 - 40, y + Math.sin(k) * 5, 30 + r() * 20, 10 + r() * 6, 0, 0, 7); g.fill(); } }
+  const layer = (base, amp, col, sc, opts = {}) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, hh);
+    for (let x = 0; x <= w; x += 6) {
+      let y = Math.abs(n.fbm(x / sc, base, 3)) * amp + n.perlin(x / (sc * 0.4), 2) * amp * 0.3;
+      if (opts.mesa) y = Math.min(y, amp * 0.55);
+      if (opts.volcano) y = Math.max(y * 0.4, amp * Math.max(0, 1 - Math.abs(x - w * 0.3) / 150));
+      g.lineTo(x, base - y);
+    }
+    g.lineTo(w, hh); g.fill();
+  };
+  const mt = th.mountains;
+  if (mt.h > 0) {
+    const mc = '#' + mt.color.toString(16).padStart(6, '0');
+    layer(175, Math.min(140, mt.h * 0.45), mc, 160, { mesa: mt.mesa, volcano: mt.volcano });
+    if (mt.snow) { g.save(); g.globalCompositeOperation = 'source-atop'; g.restore(); }
+  }
+  if (th.ocean) { g.fillStyle = course.theme === 'tropical' ? '#1f8796' : '#2c6478'; g.fillRect(0, 172, w, 40); }
+  const c = th.colors;
+  const rgb = (a, k = 1) => `rgb(${a[0] * k | 0},${a[1] * k | 0},${a[2] * k | 0})`;
+  layer(206, 30, rgb(c.ob), 120);
+  layer(232, 18, rgb(c.deep), 200);
+  // lámina de agua según el estilo
+  if ((course.arch && course.arch.lake) || ['sakura', 'desert'].includes(course.theme)) { g.fillStyle = '#2f6f80'; g.beginPath(); g.ellipse(w * 0.55, 270, 170, 18, 0, 0, 7); g.fill(); }
+  g.fillStyle = rgb(c.fairway);
+  g.beginPath(); g.ellipse(w * 0.62, 262, 200, 24, -0.04, 0, 7); g.fill();
+  g.fillStyle = rgb(c.green);
+  g.beginPath(); g.ellipse(w * 0.7, 250, 70, 14, 0, 0, 7); g.fill();
+  g.fillStyle = rgb(c.bunker);
+  g.beginPath(); g.ellipse(w * 0.58, 258, 26, 7, 0.1, 0, 7); g.fill();
+  g.beginPath(); g.ellipse(w * 0.81, 254, 16, 5, -0.1, 0, 7); g.fill();
+  g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(w * 0.72, 250); g.lineTo(w * 0.72, 200); g.stroke();
+  g.fillStyle = '#e0262b'; g.beginPath(); g.moveTo(w * 0.72, 200); g.lineTo(w * 0.72 + 26, 207); g.lineTo(w * 0.72, 214); g.fill();
+  // árboles con la paleta del tema
+  const kind = th.trees[0];
+  const pal = (th.leaf && (th.leaf[kind] || th.leaf.default)) || [[40, 80, 40]];
+  for (let i = 0; i < 30; i++) {
+    const x = r() * w, y = 206 + r() * 22, s = 9 + r() * 14;
+    const lc = pal[Math.floor(r() * pal.length)];
+    g.fillStyle = rgb(lc, 0.85);
+    const k = th.trees[Math.floor(r() * th.trees.length)];
+    if (k === 'pine' || k === 'fir' || k === 'larch') { g.beginPath(); g.moveTo(x, y - s * 2.6); g.lineTo(x + s * 0.7, y); g.lineTo(x - s * 0.7, y); g.fill(); }
+    else if (k === 'cypress') { g.beginPath(); g.ellipse(x, y - s * 1.2, s * 0.3, s * 1.3, 0, 0, 7); g.fill(); }
+    else if (k === 'palm') { g.strokeStyle = '#6b5a40'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + 4, y - s, x + 2, y - s * 2); g.stroke(); for (let f = 0; f < 6; f++) { g.beginPath(); g.ellipse(x + 2 + Math.cos(f) * s * 0.5, y - s * 2 + Math.sin(f) * 3, s * 0.55, 2.5, f, 0, 7); g.fill(); } }
+    else if (k === 'gorse') { if (i % 3) continue; g.beginPath(); g.ellipse(x, y, s * 0.8, s * 0.4, 0, 0, 7); g.fill(); }
+    else if (k === 'cactus') { g.fillRect(x - 2, y - s * 1.6, 4, s * 1.6); g.fillRect(x - 7, y - s, 4, s * 0.5); g.fillRect(x + 3, y - s * 1.2, 4, s * 0.6); }
+    else { const sq = k === 'cherry' || k === 'umbrella' ? 0.6 : 1; g.fillStyle = '#4a3828'; g.fillRect(x - 1.5, y - s * 0.8, 3, s * 0.8); g.fillStyle = rgb(lc, 0.85); g.beginPath(); g.ellipse(x, y - s, s * (k === 'umbrella' ? 1.5 : 1.05), s * sq, 0, 0, 7); g.fill(); }
+  }
+  // tinte de la luz
+  if (course.time === 'sunset' || course.time === 'golden') { g.fillStyle = course.time === 'sunset' ? 'rgba(255,120,60,0.16)' : 'rgba(255,180,90,0.1)'; g.fillRect(0, 0, w, hh); }
+  if (course.time === 'morning') { const mg = g.createLinearGradient(0, 160, 0, 260); mg.addColorStop(0, 'rgba(240,240,245,0)'); mg.addColorStop(1, 'rgba(240,240,245,0.35)'); g.fillStyle = mg; g.fillRect(0, 160, w, 100); }
+}
+
+function renderCourses(el) {
+  el.innerHTML = '';
+  let sel = Settings.data.lastCourse || COURSES[0].id;
+  let holesMode = 'all', tee = Settings.data.tee, source = Settings.data.shotSource, singleHole = 1, game = Settings.data.game || 'stroke';
+  let players = (Settings.data.players && Settings.data.players.length ? Settings.data.players : [Settings.data.playerName || 'Jugador']).slice(0, 4);
+  const playersBox = h('div', {});
+  const renderPlayers = () => {
+    playersBox.innerHTML = '';
+    players.forEach((name, i) => {
+      const inp = h('input', { type: 'text', value: name, maxlength: 14, placeholder: `Jugador ${i + 1}`, style: 'max-width:none;flex:1' });
+      inp.oninput = () => { players[i] = inp.value; Settings.set('players', players.slice()); };
+      playersBox.append(h('div', { class: 'row' }, h('span', { style: `width:12px;height:12px;border-radius:50%;background:${PCOLORS[i]};flex:none` }), inp,
+        players.length > 1 ? h('button', { class: 'btn small', onclick: () => { players.splice(i, 1); Settings.set('players', players.slice()); renderPlayers(); } }, '✕') : null));
+    });
+    if (players.length < 4) playersBox.append(h('button', { class: 'row', style: 'width:100%;color:#3ddc84;font-weight:700', onclick: () => { players.push(`Jugador ${players.length + 1}`); Settings.set('players', players.slice()); renderPlayers(); } }, '＋ Añadir jugador'));
+  };
+  renderPlayers();
+  const list = h('div', {});
+  const renderList = () => {
+    list.innerHTML = '';
+    for (const c of COURSES) {
+      const cv = h('canvas');
+      const L = courseLayout(c);
+      const card = h('button', { class: 'course-card' + (c.id === sel ? ' sel' : ''), onclick: () => { sel = c.id; Settings.set('lastCourse', sel); renderList(); } }, cv,
+        h('div', { class: 'info' }, h('h3', {}, c.name), h('p', {}, c.desc),
+          h('div', { class: 'meta' }, `${THEMES[c.theme].label.toUpperCase()} · ${TIMES[c.time].label.toUpperCase()} · PAR 54 · ${Units.d(L.holes.reduce((a, x) => a + x.length, 0) * TEES[tee].scale, 0)} ${Units.dl()} · ${c.rating.toUpperCase()}`),
+          c.id === sel ? h('div', { class: 'archs' }, ...[...new Set(L.holes.map((x) => x.arch))].map((k) => h('span', { class: 'chip' }, ARCH[k].name))) : null));
+      paintCourseArt(cv, c);
+      list.append(card);
+    }
+  };
+  renderList();
+  const holeSel = h('input', { type: 'number', min: 1, max: 18, value: 1, style: 'width:70px' });
+  const camBox = h('div', { class: source === 'camera' ? '' : 'hidden' },
+    h('div', { class: 'section' }, 'Bola real con la cámara'),
+    h('div', { class: 'list' },
+      row('Cámara', seg([['front', 'Frontal'], ['ultra', 'Trasera 0,5×']], Settings.data.simLens, (v) => Settings.set('simLens', v)), 'Frontal: ves el campo en la pantalla mientras golpeas. Trasera: más precisa, te canta los datos por voz'),
+      row('Mano', seg([['right', 'Diestro'], ['left', 'Zurdo']], Settings.data.targetDir, (v) => Settings.set('targetDir', v))),
+      row('Palo automático', toggle(Settings.data.autoClub, (v) => Settings.set('autoClub', v)), 'Deduce el palo por el ángulo de salida y la velocidad'),
+
+      row('Dirección izq./der.', seg([['straight', 'Recta'], ['camera', 'Estimada']], Settings.data.dirMode, (v) => Settings.set('dirMode', v)), 'Con una sola cámara frontal la dirección es aproximada (experimental)'),
+    ),
+  );
+  holeSel.oninput = () => (singleHole = +holeSel.value);
+  el.append(h('div', { class: 'scroll' },
+    h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('home') }, icon('back')), h('h2', {}, 'Elegir campo')),
+    list,
+    h('div', { class: 'section' }, 'Jugadores (por turnos con la misma cámara)'),
+    h('div', { class: 'list' }, playersBox),
+    h('div', { class: 'section' }, 'Partida'),
+    h('div', { class: 'list' },
+      row('Modo de juego', seg([['stroke', 'Stroke play'], ['ctp', 'Más cerca de bandera']], game, (v) => { game = v; Settings.set('game', v); }), 'Más cerca: un golpe por hoyo, gana quien la deje más cerca'),
+      row('Hoyos', seg([['all', '18'], ['front', 'Ida 1–9'], ['back', 'Vuelta 10–18'], ['one', 'Uno']], holesMode, (v) => (holesMode = v))),
+      row('Hoyo (modo uno)', holeSel),
+      row('Barras de salida', select(Object.entries(TEES).map(([k, t]) => [k, `${t.label} (${Math.round(t.scale * 100)}%)`]), tee, (v) => { tee = v; Settings.set('tee', v); renderList(); })),
+      row('Cómo juegas', select([['camera', 'Bola real · el iPhone lee cada golpe'], ['swing', 'Swing virtual en pantalla'], ['manual', 'Datos manuales']], source, (v) => { source = v; Settings.set('shotSource', v); camBox.classList.toggle('hidden', v !== 'camera'); })),
+      row('Viento', seg([['calm', 'Calma'], ['auto', 'Normal'], ['strong', 'Fuerte']], Settings.data.windMode, (v) => Settings.set('windMode', v))),
+      row('Velocidad de green', seg([[8, 'Lento'], [10, 'Medio'], [12, 'Rápido']], Settings.data.stimp, (v) => Settings.set('stimp', +v)), 'Stimp 8 · 10 · 12'),
+      row('En el green', seg([['auto', 'Putts auto'], ['gimme', 'Gimme'], ['screen', 'Patear en pantalla']], Settings.data.puttMode, (v) => Settings.set('puttMode', v)), 'Putts auto: se juegan solos según la distancia (estadística real) · Gimme: al llegar al green, 1 putt'),
+      row('Dada a partir de', seg([[0.8, '0,8 m'], [1.5, '1,5 m'], [2.5, '2,5 m'], [4, '4 m']], Settings.data.gimme, (v) => Settings.set('gimme', +v)), 'Dentro de esta distancia el putt se da'),
+      row('Sobrevuelo del hoyo', toggle(Settings.data.flyover, (v) => Settings.set('flyover', v))),
+    ),
+    camBox,
+    h('button', { class: 'btn primary block mt', style: 'height:54px;font-size:17px', onclick: () => {
+      unlockAudio();
+      const holes = holesMode === 'front' ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : holesMode === 'back' ? [10, 11, 12, 13, 14, 15, 16, 17, 18] : holesMode === 'one' ? [Math.min(18, Math.max(1, singleHole))] : Array.from({ length: 18 }, (_, i) => i + 1);
+      nav('play', { mode: 'round', courseId: sel, holes, tee, source, game, players: players.map((x, i) => x.trim() || `Jugador ${i + 1}`) });
+    } }, icon('flag'), 'Salir al tee'),
+  ));
+}
+
+function renderSettings(el) {
+  const D = Settings.data;
+  el.innerHTML = '';
+  const bagBox = h('div', { class: 'clubs', style: 'flex-wrap:wrap;padding:12px' });
+  const renderBag = () => {
+    bagBox.innerHTML = '';
+    for (const id of CLUB_IDS) {
+      const on = D.bag.includes(id);
+      bagBox.append(h('button', { class: on ? 'on' : '', onclick: () => { D.bag = on ? D.bag.filter((x) => x !== id) : CLUB_IDS.filter((x) => D.bag.includes(x) || x === id); if (!D.bag.includes('PT')) D.bag.push('PT'); Settings.save(); renderBag(); renderGap(); } }, id));
+    }
+  };
+  const gapBox = h('div', {});
+  const renderGap = () => {
+    const g = Settings.gapping({});
+    gapBox.innerHTML = '';
+    gapBox.append(h('table', { class: 'dtable' }, h('tr', {}, h('th', {}, 'Palo'), h('th', {}, `Carry ${Units.dl()}`), h('th', {}, `Total ${Units.dl()}`), h('th', {}, 'Altura')),
+      ...g.filter((r) => D.bag.includes(r.id)).map((r) => h('tr', {}, h('td', {}, r.name), h('td', {}, Units.d(r.carry, 0)), h('td', {}, Units.d(r.total, 0)), h('td', {}, Units.d(r.height, 0))))));
+  };
+  const spdLabel = h('span', { class: 'num' });
+  const updSpd = () => (spdLabel.textContent = `${D.driverMph} mph · ${Math.round(D.driverMph * 1.609)} km/h`);
+  updSpd();
+  const spd = h('input', { type: 'range', min: 60, max: 125, step: 1, value: D.driverMph });
+  spd.oninput = () => { D.driverMph = +spd.value; updSpd(); };
+  spd.onchange = () => { Settings.save(); renderGap(); };
+  const sk = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: D.skill });
+  sk.onchange = () => { D.skill = +sk.value; Settings.save(); };
+  el.append(h('div', { class: 'scroll' },
+    h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('home') }, icon('back')), h('h2', {}, 'Ajustes')),
+    h('div', { class: 'section' }, 'Unidades'),
+    h('div', { class: 'list' },
+      row('Distancia', seg([['m', 'Metros'], ['yd', 'Yardas']], D.distUnit, (v) => Settings.set('distUnit', v))),
+      row('Velocidad', seg([['kmh', 'km/h'], ['mph', 'mph'], ['ms', 'm/s']], D.speedUnit, (v) => Settings.set('speedUnit', v))),
+      row('Temperatura del aire', select([[5, '5 °C'], [12, '12 °C'], [21, '21 °C'], [28, '28 °C'], [35, '35 °C']], D.tempC, (v) => Settings.set('tempC', +v)), 'Afecta a la densidad del aire'),
+    ),
+    h('div', { class: 'section' }, 'Jugador'),
+    h('div', { class: 'list' },
+      row('Mano', seg([['R', 'Diestro'], ['L', 'Zurdo']], D.handed, (v) => { Settings.set('handed', v); Settings.set('targetDir', v === 'R' ? 'right' : 'left'); })),
+      row(h('span', {}, 'Velocidad de swing de referencia ', h('br'), spdLabel), spd, 'Escala la velocidad de todos los palos en el swing virtual'),
+      row('Nivel (dispersión)', sk, 'Izquierda: principiante · derecha: profesional'),
+      row('Firmeza del campo', seg([[0.75, 'Blando'], [1, 'Normal'], [1.25, 'Firme']], D.firmness, (v) => Settings.set('firmness', +v))),
+    ),
+    h('div', { class: 'section' }, 'Bolsa de palos'),
+    h('div', { class: 'list' }, bagBox),
+    h('div', { class: 'section' }, 'Distancias de tu bolsa (swing virtual, sin viento)'),
+    h('div', { class: 'list', style: 'padding:4px 6px' }, gapBox),
+    h('div', { class: 'section' }, 'Sonido'),
+    h('div', { class: 'list' },
+      row('Efectos de sonido', toggle(D.sound, (v) => { Settings.set('sound', v); setSoundEnabled(v); })),
+      row('Voz con los resultados', toggle(D.voice, (v) => { Settings.set('voice', v); setVoice(v); })),
+    ),
+    h('div', { class: 'section' }, 'Datos'),
+    h('div', { class: 'list' },
+      row('Exportar todos los golpes (CSV)', h('button', { class: 'btn small', onclick: () => exportCSV(Shots.all()) }, 'Exportar')),
+      row('Borrar golpes guardados', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Borrar todos los golpes guardados?')) { Shots.clear(); toast('Golpes borrados'); } } }, 'Borrar')),
+      row('Restablecer ajustes', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Restablecer todos los ajustes?')) { Settings.reset(); renderSettings(el); } } }, 'Restablecer')),
+    ),
+    h('p', { class: 'small muted center mt' }, 'CARRY 1.0 · física con arrastre/sustentación por número de Reynolds y spin, viento con perfil de altura y botes con modelo de cráter.'),
+  ));
+  renderBag(); renderGap();
+}
+
+function recordsBlock() {
+  const R = Records.get();
+  const best = Object.entries(R.best).map(([k, v]) => {
+    const [cid] = k.split(':');
+    const c = COURSES.find((x) => x.id === cid);
+    const par = v.holes * 3;
+    const d = v.strokes - par;
+    return h('div', { class: 'row' }, h('div', { class: 'lbl' }, c ? c.name : cid, h('small', {}, `${v.holes} hoyos · ${v.player} · ${fmtDate(v.ts)}`)), h('div', { class: 'num', style: 'font-size:20px;font-weight:800' }, v.strokes, h('span', { class: 'small muted' }, ` (${d === 0 ? 'E' : d > 0 ? '+' + d : d})`)));
+  });
+  const cnt = R.counts || {};
+  return h('div', {},
+    h('div', { class: 'section' }, 'Récords'),
+    h('div', { class: 'tiles', style: 'grid-template-columns:repeat(4,1fr)' },
+      ...[['Hoyos en uno', R.aces.length], ['Eagles', cnt.eagles || 0], ['Birdies', cnt.birdies || 0], ['Pares', cnt.pars || 0]].map(([k, v]) => h('div', { class: 'tile hl' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v)))),
+    R.aces.length ? h('div', { class: 'list mt' }, ...R.aces.slice().reverse().map((a) => h('div', { class: 'row' }, h('div', { style: 'font-size:22px' }, '🎯'), h('div', { class: 'lbl' }, `${a.course} · hoyo ${a.hole}`, h('small', {}, `${a.player} · ${a.dist} m · ${a.club} · ${fmtDate(a.ts)}`))))) : null,
+    best.length ? h('div', { class: 'list mt' }, ...best) : h('p', { class: 'small muted' }, 'Termina una vuelta completa (9 o 18 hoyos) para guardar tu mejor resultado en cada campo.'),
+  );
+}
+
+function renderStats(el) {
+  el.innerHTML = '';
+  const shots = Shots.all();
+  const rounds = Rounds.all().filter((r) => Object.keys(r.scores).length).reverse();
+  const by = {};
+  for (const s of shots) if (s.club) (by[s.club] ||= []).push(s);
+  const order = CLUB_IDS.filter((c) => by[c]);
+  const c1 = h('canvas', { class: 'chart' }), c2 = h('canvas', { class: 'chart', style: 'height:260px' });
+  let filter = order[0] || null;
+  const chartBox = h('div', {}, c1, h('div', { class: 'mt' }), c2);
+  const chips = h('div', { class: 'clubs', style: 'margin:8px 0' });
+  const draw = () => {
+    chips.innerHTML = '';
+    for (const id of ['ALL', ...order]) chips.append(h('button', { class: (filter || 'ALL') === id ? 'on' : '', onclick: () => { filter = id === 'ALL' ? null : id; draw(); } }, id === 'ALL' ? 'Todos' : id));
+    const sel = (filter ? by[filter] : shots).filter((s) => s.traj).slice(-80);
+    requestAnimationFrame(() => { drawSide(c1, sel, { colorBy: filter ? null : 'club' }); drawTop(c2, sel, { colorBy: filter ? null : 'club' }); });
+  };
+  el.append(h('div', { class: 'scroll' },
+    h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('home') }, icon('back')), h('h2', {}, 'Mis datos')),
+    h('div', { class: 'section' }, 'Distancias por palo'),
+    order.length ? h('div', { class: 'list', style: 'overflow-x:auto' }, h('table', { class: 'dtable' },
+      h('tr', {}, h('th', {}, 'Palo'), h('th', {}, 'N'), h('th', {}, `Bola ${Units.sl()}`), h('th', {}, 'Salida'), h('th', {}, `Carry`), h('th', {}, '±'), h('th', {}, 'Total'), h('th', {}, 'Altura')),
+      ...order.map((c) => { const a = by[c]; return h('tr', {}, h('td', {}, h('span', { style: `color:${clubColor(c)};font-weight:700` }, c)), h('td', {}, a.length), h('td', {}, Units.s(mean(a.map((s) => s.ballSpeed)))), h('td', {}, mean(a.map((s) => s.vla)).toFixed(1)), h('td', {}, Units.d(mean(a.map((s) => s.carry)))), h('td', {}, Units.d(std(a.map((s) => s.carry)))), h('td', {}, Units.d(mean(a.map((s) => s.total)))), h('td', {}, Units.d(mean(a.map((s) => s.height))))); }))) : h('div', { class: 'empty' }, 'Sin golpes todavía: usa el Launch Monitor o el campo de prácticas.'),
+    order.length ? h('div', {}, h('div', { class: 'section' }, 'Trayectorias y dispersión'), chips, chartBox) : null,
+    recordsBlock(),
+    h('div', { class: 'section' }, 'Rondas'),
+    rounds.length ? h('div', { class: 'list' }, ...rounds.slice(0, 40).map((r) => {
+      const strokes = Object.values(r.scores).reduce((a, b) => a + b, 0);
+      const par = Object.keys(r.scores).length * 3;
+      const d = strokes - par;
+      return h('div', { class: 'row' }, h('div', { class: 'lbl' }, r.courseName, h('small', {}, `${fmtDate(r.startTs)} · ${Object.keys(r.scores).length} hoyos · barras ${TEES[r.tee]?.label || ''}${r.done ? '' : ' · sin terminar'}`)),
+        h('div', { class: 'num', style: 'font-size:20px;font-weight:800' }, strokes, h('span', { class: 'small muted' }, ` (${d === 0 ? 'E' : d > 0 ? '+' + d : d})`)));
+    })) : h('div', { class: 'empty' }, 'Aún no has jugado ninguna ronda.'),
+  ));
+  if (order.length) draw();
+}
+
+function showInstallHelp() {
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  modal(h('div', {},
+    h('h3', {}, standalone ? 'Ya está instalada ✓' : 'Instalar CARRY en el iPhone'),
+    h('ol', { style: 'padding-left:20px;line-height:1.6' },
+      h('li', {}, 'Abre esta página en ', h('b', {}, 'Safari'), '.'),
+      h('li', {}, 'Pulsa el botón ', h('b', {}, 'Compartir'), ' (cuadrado con flecha).'),
+      h('li', {}, 'Elige ', h('b', {}, '“Añadir a pantalla de inicio”'), ' y confirma.'),
+      h('li', {}, 'Abre CARRY desde el icono: se verá a pantalla completa y funcionará sin conexión.'),
+    ),
+    h('p', { class: 'small muted' }, 'La cámara necesita que la app se sirva por HTTPS. Si pide permiso de cámara o movimiento, acéptalo.'),
+  ));
+}
+
+// ── Arranque ──
+function boot() {
+  setVoice(Settings.data.voice);
+  setSoundEnabled(Settings.data.sound);
+  document.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
+  // bloquear zoom por gesto
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
+  document.addEventListener('dblclick', (e) => e.preventDefault());
+  nav(Settings.data.seenGuide ? 'home' : 'guide');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+boot();
+void $; void clubById;
