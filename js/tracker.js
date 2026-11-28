@@ -146,7 +146,12 @@ export class ShotDetector {
     const rgb = f.rgba ? f.rgba.data : null;
     const expR = opts.expR || this.cfg.expR || null; // radio esperado (de la marca guardada)
     let x0, x1, y0, y1;
-    if (hint) {
+    const ZN = this.cfg.hitZoneN; // zona de golpeo normalizada (0–1) dibujada en la preparación
+    const Z = opts.anywhere ? null : ZN ? { x0: ZN.x0 * w, x1: ZN.x1 * w, y0: ZN.y0 * h, y1: ZN.y1 * h } : this.cfg.hitZone || null;
+    if (Z) {
+      const pad = (expR || 6) * 1.2;
+      x0 = Math.floor(Z.x0 - pad); x1 = Math.ceil(Z.x1 + pad); y0 = Math.floor(Z.y0 - pad); y1 = Math.ceil(Z.y1 + pad);
+    } else if (hint) {
       const R = Math.max(48, (expR || 8) * 9, w * 0.05);
       x0 = Math.floor(hint.x - R); x1 = Math.ceil(hint.x + R); y0 = Math.floor(hint.y - R); y1 = Math.ceil(hint.y + R);
     } else {
@@ -176,11 +181,20 @@ export class ShotDetector {
       const m = boxMean(x, y);
       if (v - m > Math.max(20, 0.16 * (255 - m))) mask[(y - y0) * W + (x - x0)] = 1;
     }
-    const comps = blobs(mask, W, H, x0, y0, luma, w, rgb);
-    const minR = expR ? expR * 0.55 : this.cfg.minBallR, maxR = expR ? expR * 1.8 : this.cfg.maxBallR;
+    const k = Math.max(1, Math.round((expR || 6) * 0.4));
+    const comps = blobs(openMask(mask, W, H, k), W, H, x0, y0, luma, w, rgb);
+    const minR = expR ? expR * 0.55 : this.cfg.minBallR;
+    let maxR = expR ? expR * 1.8 : this.cfg.maxBallR;
+    if (Z) maxR = Math.min(maxR, Math.max(6, Math.min(Z.x1 - Z.x0, Z.y1 - Z.y0) * 0.45));
     const cands = [];
-    for (const c of comps) {
-      const bw = c.maxx - c.minx + 1, bh = c.maxy - c.miny + 1;
+    for (let c of comps) {
+      let bw = c.maxx - c.minx + 1, bh = c.maxy - c.miny + 1;
+      // bola pegada a algo por DEBAJO (tee, sombra, mata de hierba): quedarse con la parte de arriba
+      if (bh > bw * 1.45 && bw / 2 >= minR && bw / 2 <= maxR) {
+        const r2 = bw / 2;
+        c = { ...c, x: (c.minx + c.maxx) / 2, y: c.miny + r2, area: Math.PI * r2 * r2 * 0.92, maxy: Math.round(c.miny + bw - 1) };
+        bh = bw;
+      }
       const rBox = (bw + bh) / 4, rA = Math.sqrt(c.area / Math.PI);
       if (rA < minR || rA > maxR) continue;
       const aspect = bw / bh;
@@ -188,6 +202,7 @@ export class ShotDetector {
       const fill = c.area / (Math.PI * rBox * rBox);
       if (fill < 0.55 || fill > 1.3) continue;
       if (c.chroma > 0.28) continue; // no es blanca (hierba, flores, ropa de color)
+      if (Z && (c.x < Z.x0 || c.x > Z.x1 || c.y < Z.y0 || c.y > Z.y1)) continue; // fuera de la zona de golpeo
       // objeto fijo conocido (no es una bola nueva)
       if (!opts.noFixtures && this.fixtures && this.fixtures.some((o) => Math.abs(o.x - c.x) < o.r * 0.6 && Math.abs(o.y - c.y) < o.r * 0.6 && Math.abs(o.r - rA) < o.r * 0.35)) continue;
       cands.push({ ...c, rA, aspect, fill });
@@ -198,12 +213,15 @@ export class ShotDetector {
     for (const c of cands) {
       const m = this.measureBall(f, c.x, c.y, c.rA);
       if (!m || m.contrast < 18) continue;
+      const rd = this.roundness(f, m.x, m.y, m.r, m.bg, m.peak);
+      if (!rd.ok) continue; // zapatilla, rama, reflejo… no es un círculo aislado
+      m.round = rd;
       // ¿montón de bolas? (otra candidata parecida muy cerca)
       const neighbours = cands.filter((o) => o !== c && Math.hypot(o.x - c.x, o.y - c.y) < c.rA * 5 && Math.abs(o.rA - c.rA) < c.rA * 0.5).length;
-      let score = c.fill * 1.5 - Math.abs(1 - c.aspect) * 2 + Math.min(m.contrast, 120) / 60 - c.chroma * 3 - neighbours * 2.5;
+      let score = c.fill * 1.5 - Math.abs(1 - c.aspect) * 2 + Math.min(m.contrast, 120) / 60 - c.chroma * 3 - neighbours * 2.5 - m.round.cv * 5 - m.round.open * 0.6;
       if (expR) score -= Math.abs(m.r - expR) / expR * 3;
       if (hint) score -= Math.hypot(m.x - hint.x, m.y - hint.y) / Math.max(12, (expR || 7) * 3);
-      else score -= Math.abs(m.x / w - 0.33) * 1.5 + Math.abs(m.y / h - 0.75) * 1.0; // zona típica sin marca
+      else if (!Z) score -= Math.abs(m.x / w - 0.33) * 1.5 + Math.abs(m.y / h - 0.75) * 1.0; // zona típica sin marca
       out.push({ ...m, score, luma: m.peak, neighbours });
     }
     if (!out.length) return null;
@@ -211,6 +229,47 @@ export class ShotDetector {
     const best = out[0];
     if (opts.all) best.others = out.slice(1, 6);
     return best;
+  }
+
+  // ¿Es un CÍRCULO AISLADO? Desde el centro, en 16 direcciones, el borde debe estar a la
+  // misma distancia (como un círculo) y más allá debe haber fondo oscuro (no una zapatilla
+  // o una rama que siguen siendo claras).
+  roundness(f, cx, cy, r, bg, peak) {
+    const { w, h, luma } = f;
+    const thr = bg + (peak - bg) * 0.3;
+    const radii = [];
+    let open = 0, darkOut = 0, checked = 0;
+    const N = 16;
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      // hacia abajo (y crece hacia abajo) puede haber un tee o la sombra: no cuenta
+      if (sa > 0.75) continue;
+      checked++;
+      let edge = -1;
+      for (let d = 0.4; d <= r * 2.2; d += 0.5) {
+        const x = Math.round(cx + ca * d), y = Math.round(cy + sa * d);
+        if (x < 0 || y < 0 || x >= w || y >= h) break;
+        if (luma[y * w + x] < thr) { edge = d; break; }
+      }
+      if (edge < 0) { open++; continue; }
+      radii.push(edge);
+      // más allá del borde (1,5–2 r): fondo, no más objeto claro
+      let bright = 0, cnt = 0;
+      for (let d = r * 1.5; d <= r * 2.1; d += 0.7) {
+        const x = Math.round(cx + ca * d), y = Math.round(cy + sa * d);
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        cnt++; if (luma[y * w + x] >= thr) bright++;
+      }
+      if (cnt && bright / cnt < 0.5) darkOut++;
+    }
+    if (radii.length < checked - 3) return { ok: false, cv: 1, open, darkOut };
+    const mean = radii.reduce((a2, x) => a2 + x, 0) / radii.length;
+    const sd = Math.sqrt(radii.reduce((a2, x) => a2 + (x - mean) ** 2, 0) / radii.length);
+    const cv = sd / Math.max(mean, 0.5);
+    // tolerancia algo mayor para bolas muy pequeñas (pocos píxeles)
+    const cvMax = r < 4 ? 0.34 : r < 6 ? 0.27 : 0.22;
+    const ok = open <= 2 && cv <= cvMax && darkOut >= checked - 3 && mean > r * 0.6 && mean < r * 1.45;
+    return { ok, cv, open, darkOut, mean };
   }
 
   // Centro y radio finos: umbral a ~40% entre fondo (anillo) y pico (bola),
@@ -233,7 +292,7 @@ export class ShotDetector {
     const peak = inner[Math.floor(inner.length * 0.85)];
     if (peak - bg < 15) return null;
     const thr = bg + (peak - bg) * 0.38;
-    let n = 0, sx = 0, sy = 0;
+    let n = 0, sx = 0, sy = 0, nUp = 0, sxUp = 0, nDn = 0;
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       if (Math.hypot(x - cx, y - cy) > r0 * 1.4) continue;
       const v = luma[y * w + x];
@@ -241,9 +300,18 @@ export class ShotDetector {
         // cobertura parcial del píxel del borde (suaviza el área)
         const wgt = Math.min(1, (v - thr) / Math.max(6, (peak - bg) * 0.25) + 0.5);
         n += wgt; sx += x * wgt; sy += y * wgt;
+        const dy = y - cy;
+        if (dy < -0.5) { nUp += wgt; sxUp += x * wgt; } else if (dy > 0.5) nDn += wgt;
+        else { nUp += wgt * 0.5; sxUp += x * wgt * 0.5; nDn += wgt * 0.5; }
       }
     }
     if (n < 4) return null;
+    // algo claro pegado por DEBAJO (tee, reflejo en el suelo): medir con la mitad de arriba,
+    // si no el radio sale grande y la velocidad baja
+    if (nUp >= 3 && nDn > nUp * 1.18) {
+      const mean = (a) => a.reduce((s2, x) => s2 + x, 0) / a.length;
+      return { x: sxUp / nUp, y: cy, r: Math.sqrt((2 * nUp) / Math.PI), contrast: mean(inner) - mean(ring), bg, peak, attached: true };
+    }
     const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
     return { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: mean(inner) - mean(ring), bg, peak };
   }
@@ -516,6 +584,31 @@ export class ShotDetector {
     if (fps < 40) conf = Math.max(0.15, conf - 0.25);
     return { ok: true, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, refFrame: ref, frames: this.post };
   }
+}
+
+// Apertura morfológica binaria: quita salientes más finos que ~2k px
+function openMask(m, W, H, k) {
+  // ventana deslizante separable: erosión = todos 1 en la ventana, dilatación = alguno 1
+  const L = 2 * k + 1;
+  const pass = (src, horiz, erode) => {
+    const o = new Uint8Array(W * H);
+    const n = horiz ? W : H, lines = horiz ? H : W, st = horiz ? 1 : W, ls = horiz ? W : 1;
+    for (let l = 0; l < lines; l++) {
+      const base = l * ls;
+      let cnt = 0;
+      for (let d = 0; d < k && d < n; d++) cnt += src[base + d * st];
+      for (let i = 0; i < n; i++) {
+        const add = i + k, rem = i - k - 1;
+        if (add < n) cnt += src[base + add * st];
+        if (rem >= 0) cnt -= src[base + rem * st];
+        const win = Math.min(n - 1, i + k) - Math.max(0, i - k) + 1;
+        o[base + i * st] = erode ? (cnt === L && win === L ? 1 : 0) : (cnt > 0 ? 1 : 0);
+      }
+    }
+    return o;
+  };
+  const e = pass(pass(m, true, true), false, true);
+  return pass(pass(e, true, false), false, false);
 }
 
 // Media 3×3 (suaviza ruido de sensor)

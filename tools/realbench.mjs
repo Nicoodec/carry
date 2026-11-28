@@ -85,6 +85,26 @@ export function renderFrame(scene, st, t) {
   rect(buf, gx + 28 + sway, gy - 200, 40, 170, [30, 30, 38], light);
   rect(buf, gx - 78 + sway, gy - 34, 52, 18, [228, 228, 228], light); // zapatilla blanca
   rect(buf, gx + 24 + sway, gy - 34, 52, 18, [228, 228, 228], light);
+  // trampas: puntera de zapatilla blanca y redondeada, rama blanca y tee
+  if (cond.traps) {
+    const R = b.r;
+    // puntera: elipse blanca a 3 diámetros de la bola
+    for (let y = -R * 1.6; y <= R * 1.6; y++) for (let x = -R * 2.6; x <= R * 2.6; x++) {
+      if ((x / (R * 2.6)) ** 2 + (y / (R * 1.6)) ** 2 > 1) continue;
+      const X = Math.round(b.x - R * 6 + x + sway), Y = Math.round(b.y - R * 0.6 + y);
+      if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+      const i = (Y * W + X) * 3; buf[i] = 232 * light; buf[i + 1] = 232 * light; buf[i + 2] = 228 * light;
+    }
+    // rama clara en diagonal por encima de la bola
+    for (let k = 0; k < R * 14; k++) {
+      const X = Math.round(b.x + R * 3 + k * 0.8), Y = Math.round(b.y - R * 9 + k * 0.45);
+      for (let t2 = -1; t2 <= 1; t2++) { if (X < 0 || Y + t2 < 0 || X >= W || Y + t2 >= H) continue; const i = ((Y + t2) * W + X) * 3; buf[i] = 215 * light; buf[i + 1] = 210 * light; buf[i + 2] = 200 * light; }
+    }
+    // nudo de la rama (mancha casi redonda)
+    drawBall(buf, b.x + R * 9, b.y - R * 5, R * 0.9, light * 0.85);
+    // tee blanco bajo la bola
+    rect(buf, b.x - R * 0.3, b.y + R * 0.9, R * 0.6, R * 1.4, [235, 235, 235], light);
+  }
   // montón de bolas a la izquierda
   for (let k = 0; k < 6; k++) drawBall(buf, scene.pile.x + (k % 3) * b.r * 2.1, scene.pile.y - Math.floor(k / 3) * b.r * 1.8, b.r, light);
   // palo (cabeza cromada brillante)
@@ -116,6 +136,7 @@ export function renderFrame(scene, st, t) {
 export function simulateShot(seed, cond, speed, vla, opts = {}) {
   const scene = makeScene(seed, cond);
   const det = new ShotDetector({ targetDir: 'right' });
+  if (opts.zone) { const R = cond.ballR; det.cfg.hitZone = { x0: scene.ball.x - R * 5, x1: scene.ball.x + R * 5, y0: scene.ball.y - R * 4, y1: scene.ball.y + R * 3 }; det.cfg.expR = R; }
   const fps = cond.fps, dt = 1 / fps;
   const mmPerPx = 21.335 / cond.ballR;
   const pxs = (speed * 1000) / mmPerPx;
@@ -139,28 +160,29 @@ export function simulateShot(seed, cond, speed, vla, opts = {}) {
     const res = det.push(f);
     if (res.event === 'locked') locked = true;
     if (res.event) events.push(res.event);
-    if (res.event === 'shot' || res.event === 'miss') return { locked, events, shot: res.shot, truth: { speed, vla } };
+    if (res.event === 'shot' || res.event === 'miss') return { locked, events, shot: res.shot, truth: { speed, vla }, scene };
   }
-  return { locked, events, shot: null, truth: { speed, vla }, ball: det.ball || det.cand };
+  return { locked, events, shot: null, truth: { speed, vla }, ball: det.ball || det.cand, scene };
 }
 
 // ── Ejecución ──
 if (process.argv[1] && process.argv[1].endsWith('realbench.mjs')) {
   const CONDS = {
-    sol: { light: 1.25, noise: 3, exposure: 1 / 1500, fps: 60, ballR: 8 },
-    nublado: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 8 },
-    interior: { light: 0.6, noise: 8, exposure: 1 / 200, fps: 60, ballR: 7 },
+    sol: { light: 1.25, noise: 3, exposure: 1 / 1500, fps: 60, ballR: 8, traps: !!process.env.TRAPS },
+    nublado: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 8, traps: !!process.env.TRAPS },
+    interior: { light: 0.6, noise: 8, exposure: 1 / 200, fps: 60, ballR: 7, traps: !!process.env.TRAPS },
     oscuro: { light: 0.42, noise: 10, exposure: 1 / 120, fps: 30, ballR: 7 },
-    lejos: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 5 },
+    lejos: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 5, traps: !!process.env.TRAPS },
   };
   const shots = [[28, 30], [36, 24], [44, 20], [52, 16], [60, 13]];
   for (const [name, c] of Object.entries(CONDS)) {
     let lock = 0, ok = 0, errS = [], errA = [], n = 0, fails = {};
     for (let k = 0; k < shots.length; k++) {
       const [sp, v] = shots[k];
-      const res = simulateShot(100 + k * 7 + name.length, c, sp, v);
+      const res = simulateShot(100 + k * 7 + name.length, c, sp, v, { zone: process.env.ZONE === '1' });
       n++;
       if (res.locked) lock++;
+      if (res.shot && res.shot.ball && Math.hypot(res.shot.ball.x - res.scene.ball.x, res.shot.ball.y - res.scene.ball.y) > c.ballR * 1.5) fails['fijó otra cosa'] = (fails['fijó otra cosa'] || 0) + 1;
       if (res.shot && res.shot.ok) { ok++; errS.push(Math.abs(res.shot.ballSpeed - sp) / sp * 100); errA.push(Math.abs(res.shot.vla - v)); }
       else { const why = res.shot?.reason || (res.locked ? 'sin impacto' : 'sin bola'); fails[why] = (fails[why] || 0) + 1; }
     }

@@ -94,6 +94,7 @@ export class ShotCoach {
     if (!b && L < 12) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está muy oscura', voice: 'Está muy oscuro. Necesito más luz.' };
     if (T._lastFrameWall && performance.now() - T._lastFrameWall > 2500) return { level: 'alert', title: 'CÁMARA PARADA', detail: 'Reiniciando la cámara…', voice: 'La cámara se ha parado. La reinicio.' };
     // 3. Bola
+    if (!b && rig.hitZone) return { level: 'none', title: 'COLOCA LA BOLA', detail: 'Dentro de la zona verde', voice: 'Coloca la bola dentro de la zona.' };
     if (!b) return { level: 'none', title: 'COLOCA LA BOLA', detail: zone ? 'En su marca, como en la preparación' : 'Delante de la cámara', voice: zone ? 'Coloca la bola en su marca.' : 'Coloca la bola.' };
     if (!zone) return d.state === 'ready' ? { level: 'ok', title: 'LISTO · GOLPEA', detail: '', voice: 'Lista. Golpea.' } : { level: 'none', title: 'FIJANDO BOLA…', detail: '' };
     // 4. Distancia a la marca, en centímetros reales

@@ -146,9 +146,11 @@ export function renderGuide(el, nav, back = 'home') {
       STEP(3, 'Preparar la cámara (solo la primera vez)', [
         LI(['En el inicio pulsa ', B('Preparar cámara y trípode'), '.'],
           ['La app abre cada cámara, mide sus ', B('fotogramas por segundo reales'), ' y recomienda la mejor. Pulsa ', B('Usar (recomendada)'), '.'],
-          ['Coloca la bola. Una lista se va poniendo en verde y la voz te dice qué corregir: ', B('luz, nivel del móvil, distancia del trípode, posición de la bola, contraste y estabilidad'), '.'],
+          [B('Dibuja la zona de golpeo'), ': arrastra el dedo sobre la imagen marcando un rectángulo en el suelo donde pondrás la bola. ', B('La app solo busca la bola ahí dentro'), ', así no confunde zapatillas, ramas ni otras bolas. Déjala algo más grande que la bola, pero sin tus pies dentro.'],
+          ['Coloca la bola dentro de la zona verde. Una lista se va poniendo en verde y la voz te dice qué corregir: ', B('luz, nivel del móvil, distancia del trípode, posición de la bola, contraste y estabilidad'), '.'],
           ['Cuando todo está bien dice ', B('“Todo perfecto”'), ' y empieza sola tras una cuenta atrás.']),
-        P('Se guardan la cámara, ', B('la marca de la bola'), ' y una foto de la escena. Si mueves el trípode, repite este paso.'),
+        P('Se guardan la cámara, ', B('la zona de golpeo'), ', ', B('la marca de la bola'), ' y una foto de la escena. Si mueves el trípode, repite este paso. Para cambiar la zona: Preparación › ', B('Zona ✓ · cambiar'), '.'),
+        TIP('¿Coge la zapatilla o una rama como si fuera la bola? Haz la zona más pequeña, solo alrededor del sitio de la bola. Fuera del rectángulo verde la app no mira.'),
       ])),
 
     sec('tiro',

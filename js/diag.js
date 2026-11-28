@@ -41,7 +41,7 @@ export function renderDiag(el, nav) {
       `Capacidades: ${T?.caps ? Object.keys(T.caps).join(', ') : '-'}`,
       `Modo: ${T?.config || '-'} · FPS medidos: ${T?.fpsMeas ? T.fpsMeas.toFixed(1) : '-'} · fotogramas ${T?.frameCount || 0} · pantalla encendida: ${T?.awake ? 'sí' : 'no'} · imagen negra: ${T?.black ? 'SÍ' : 'no'} · pista ${T?.track?.muted ? 'silenciada' : 'activa'}`,
       `Imagen: luz media ${T?.stats ? T.stats.meanLuma.toFixed(0) : '-'} · movimiento ${T?.stats ? T.stats.motion.toFixed(1) : '-'} · ruido ${d?.lastNoise ? d.lastNoise.toFixed(1) : '-'} · resolución de trabajo ${T?.canvas.width}x${T?.canvas.height}`,
-      `Detector: ${d?.state || '-'} · estable ${d?.stableCount ?? '-'} · radio esperado ${d?.cfg.expR ? d.cfg.expR.toFixed(1) : '-'} · mano ${Settings.data.targetDir}`,
+      `Detector: ${d?.state || '-'} · estable ${d?.stableCount ?? '-'} · radio esperado ${d?.cfg.expR ? d.cfg.expR.toFixed(1) : '-'} · mano ${Settings.data.targetDir} · zona de golpeo ${d?.cfg.hitZoneN ? 'sí' : 'NO'}`,
       `Bola: ${b ? `x ${b.x.toFixed(0)} y ${b.y.toFixed(0)} r ${b.r.toFixed(2)} px · contraste ${b.contrast?.toFixed(0)} · fondo ${b.bg ?? '-'} · pico ${b.peak ?? '-'}` : 'no detectada'}`,
       `Exposición aprendida: ${LEARN.exposure ? '1/' + Math.round(1 / LEARN.exposure) + ' s' : '-'}`,
       `Última lectura: ${lastRead ? (lastRead.ok ? `${lastRead.ballSpeed.toFixed(1)} m/s · ${lastRead.vla.toFixed(1)}° · ${lastRead.detections.length} detecciones · conf ${lastRead.confidence.toFixed(2)}` : lastRead.reason || (lastRead.relocated ? 'recolocada' : '?')) : '-'}`,
@@ -70,6 +70,13 @@ export function renderDiag(el, nav) {
     const X = (x) => (mirror ? ox + vw * s * dpr - x * k : ox + x * k);
     const d = tracker.detector;
     const last = tracker.ring?.[tracker.ring.length - 1];
+    const hz = d.cfg.hitZoneN;
+    if (hz) {
+      const cw = tracker.canvas.width, ch = tracker.canvas.height;
+      const ax = X(hz.x0 * cw), bx = X(hz.x1 * cw);
+      g.strokeStyle = 'rgba(61,220,132,0.9)'; g.lineWidth = 2; g.setLineDash([8, 6]);
+      g.strokeRect(Math.min(ax, bx), oy + hz.y0 * ch * k, Math.abs(bx - ax), (hz.y1 - hz.y0) * ch * k); g.setLineDash([]);
+    }
     // todas las candidatas (amarillo) y la elegida (verde)
     const f = d.ring[d.ring.length - 1];
     if (f) {

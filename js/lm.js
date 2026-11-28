@@ -69,6 +69,8 @@ export async function startRigTracker(video, opts = {}) {
     tracker.detector.cfg.hfov = KIND_FOV[realKind] || 90;
     tracker.lastWarning = 'Se ha abierto otra cámara distinta a la elegida: repite “Preparar cámara y trípode”.';
   }
+  // zona de golpeo dibujada: solo se busca la bola ahí (nada de zapatillas ni ramas)
+  if (rig.hitZone) tracker.detector.cfg.hitZoneN = rig.hitZone;
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
     const apply = () => {
@@ -291,6 +293,14 @@ export class LaunchMonitor {
     for (const f of [1 / 3, 2 / 3]) {
       g.beginPath(); g.moveTo(tl.x + (br.x - tl.x) * f, tl.y); g.lineTo(tl.x + (br.x - tl.x) * f, br.y); g.stroke();
       g.beginPath(); g.moveTo(tl.x, tl.y + (br.y - tl.y) * f); g.lineTo(br.x, tl.y + (br.y - tl.y) * f); g.stroke();
+    }
+    // zona de golpeo (solo se busca la bola ahí)
+    const hz = d.cfg.hitZoneN;
+    if (hz) {
+      const cw = this.tracker.canvas.width, ch = this.tracker.canvas.height;
+      const a = T(hz.x0 * cw, hz.y0 * ch), z = T(hz.x1 * cw, hz.y1 * ch);
+      g.strokeStyle = 'rgba(61,220,132,0.55)'; g.lineWidth = 1.5; g.setLineDash([7, 5]);
+      g.strokeRect(Math.min(a.x, z.x), Math.min(a.y, z.y), Math.abs(z.x - a.x), Math.abs(z.y - a.y)); g.setLineDash([]);
     }
     if (this.hintScreen && performance.now() - this.hintScreen.t < 1200) {
       g.strokeStyle = 'rgba(255,176,32,0.9)'; g.lineWidth = 2;
@@ -633,10 +643,17 @@ export class CameraSource {
     const g = c.getContext('2d');
     g.clearRect(0, 0, c.width, c.height);
     const b = d.ball || d.cand;
-    const rigZ = Rig.get()?.ballZone;
+    const rigZ = Rig.get()?.ballZone, hz = Rig.get()?.hitZone;
     const vw0 = this.tracker.canvas.width, vh0 = this.tracker.canvas.height;
     const sc0 = Math.max(c.width / vw0, c.height / vh0);
     const ox0 = (c.width - vw0 * sc0) / 2, oy0 = (c.height - vh0 * sc0) / 2;
+    if (hz) {
+      let ax = ox0 + hz.x0 * vw0 * sc0, bx = ox0 + hz.x1 * vw0 * sc0;
+      if (this.tracker.facing === 'user') { const t = c.width - bx; bx = c.width - ax; ax = t; }
+      g.strokeStyle = 'rgba(61,220,132,0.9)'; g.lineWidth = 3; g.fillStyle = 'rgba(61,220,132,0.10)';
+      g.fillRect(ax, oy0 + hz.y0 * vh0 * sc0, bx - ax, (hz.y1 - hz.y0) * vh0 * sc0);
+      g.strokeRect(ax, oy0 + hz.y0 * vh0 * sc0, bx - ax, (hz.y1 - hz.y0) * vh0 * sc0);
+    }
     if (rigZ) {
       let zx = ox0 + rigZ.x * vw0 * sc0; if (this.tracker.facing === 'user') zx = c.width - zx;
       g.strokeStyle = '#4aa3ff'; g.lineWidth = 3; g.setLineDash([6, 5]);
