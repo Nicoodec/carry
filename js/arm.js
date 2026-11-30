@@ -46,7 +46,7 @@ export class ArmWatcher {
     else return this.autoZoneN;
     // reutilizar mientras la bola no se mueva mucho (para que el fondo no se reinicie)
     if (this.autoZoneN && this._autoRef && Math.hypot(this._autoRef.x - bx / w, this._autoRef.y - by / h) < 0.03) return this.autoZoneN;
-    const s = (r / BALL_R_MM) * 0.8; // px/mm a la distancia del jugador (algo más lejos que la bola)
+    const s = (r / BALL_R_MM) * 0.72; // px/mm a la distancia del jugador (~0,8 m más lejos que la bola)
     const right = Settings.data.targetDir !== 'left';
     let x0, x1, y0, y1;
     // 1º: mano por encima de la cabeza (2,0–2,6 m)
@@ -63,6 +63,13 @@ export class ArmWatcher {
     const sh = (a0, a1, lo, hi) => (a0 < lo ? [lo, a1 + (lo - a0)] : a1 > hi ? [a0 - (a1 - hi), hi] : [a0, a1]);
     [x0, x1] = sh(x0, x1, w * 0.02, w * 0.98);
     [y0, y1] = sh(y0, y1, h * 0.02, h * 0.98);
+    // nunca encima de la zona de golpeo (la mano taparía la bola): subirlo por encima de ella
+    const hz = rig?.hitZone;
+    if (hz) {
+      const m = 0.03;
+      const inter = x0 / w < hz.x1 + m && x1 / w > hz.x0 - m && y0 / h < hz.y1 + m && y1 / h > hz.y0 - m;
+      if (inter) { const hh = y1 - y0; y1 = Math.max(h * 0.02 + hh, (hz.y0 - m) * h); y0 = y1 - hh; }
+    }
     this.autoZoneN = { x0: x0 / w, x1: x1 / w, y0: y0 / h, y1: y1 / h, auto: true };
     this._autoRef = { x: bx / w, y: by / h };
     return this.autoZoneN;
@@ -71,6 +78,7 @@ export class ArmWatcher {
   // Se llama con cada fotograma analizado (después del detector)
   update(frame) {
     const { w, h, luma, t } = frame;
+    this.lastT = t;
     const mode = this.mode;
     const d = this.T.detector;
     // tiempos de bola fija / perdida
@@ -149,7 +157,12 @@ export class ArmWatcher {
     if (this.mode !== 'hand') return;
     const d = this.T.detector;
     if (this.armed) return;
-    if (d.state !== 'ready') { this.emit('noball'); return; }
+    // justo después de un golpe el palo (subida del final del swing) pasa por el recuadro: no es la mano
+    if (d.state === 'tracking' || d.state === 'cooldown' || (this.consumedAt && t - this.consumedAt < 3.5)) return;
+    if (d.state !== 'ready') {
+      if (!this.noballAt || t - this.noballAt > 6) { this.noballAt = t; this.emit('noball'); }
+      return;
+    }
     this.setArmed(true, t);
   }
 
@@ -160,7 +173,7 @@ export class ArmWatcher {
     if (!silent) this.emit(v ? 'armed' : 'disarmed');
   }
   // después de leer (o intentar leer) un golpe: hay que volver a armar
-  consume() { if (this.mode !== 'off') { this.armed = false; this.readySince = 0; } }
+  consume() { this.consumedAt = this.lastT || 0; if (this.mode !== 'off') { this.armed = false; this.readySince = 0; } }
   reset() { this.armed = false; this.bg = null; this.handUp = false; this.upSince = 0; this.readySince = 0; this.searchSince = 0; }
 }
 

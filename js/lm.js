@@ -37,6 +37,7 @@ export class VoiceGate {
 export function armVoice(tracker, extraFn) {
   if (!tracker?.arm) return () => {};
   return tracker.arm.on((type) => {
+    if (tracker.arm.quiet) return; // en la preparación habla la propia preparación
     if (type === 'armed') { beep(); const x = extraFn ? extraFn() : ''; say(`Armado${x ? '. ' + x : ''}. Golpea.`, { interrupt: true }); }
     else if (type === 'noball' && tracker.arm.mode === 'hand') say('Primero coloca la bola en la zona.', { interrupt: true });
     else if (type === 'timeout') say('Desarmado. Levanta la mano cuando estés listo.');
@@ -89,7 +90,8 @@ export async function startRigTracker(video, opts = {}) {
   tracker.arm = new ArmWatcher(tracker);
   tracker.detector.armedFn = () => tracker.arm.armed;
   // grabar cada golpe (leído o descartado) para poder revisarlo
-  if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => { setTimeout(() => Recorder.save(T, m), 0); };
+  // (un poco después del impacto, para no dar tirones justo cuando sale la bola en pantalla)
+  if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => { setTimeout(() => Recorder.save(T, m), 1500); };
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
     const apply = () => {

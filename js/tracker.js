@@ -84,7 +84,17 @@ export class ShotDetector {
       if (pres < 0.32) this.absentCount++;
       else {
         this.absentCount = 0;
-        // ligera adaptación a cambios de luz
+        // mientras espera: seguir midiendo la bola y promediar (radio sub-píxel = escala mm/px más precisa)
+        if (pres > 0.85 && (this._refineN = (this._refineN || 0) + 1) % 3 === 0) {
+          const m = this.measureBall(frame, this.ball.x, this.ball.y, this.ball.r);
+          if (m && !m.attached && Math.abs(m.r - this.ball.r) < this.ball.r * 0.12 && Math.hypot(m.x - this.ball.x, m.y - this.ball.y) < this.ball.r * 0.3) {
+            const k = 0.08;
+            this.ball.r += (m.r - this.ball.r) * k;
+            this.ball.x += (m.x - this.ball.x) * k; this.ball.y += (m.y - this.ball.y) * k;
+            if (m.contrast > 0) this.ball.contrast += (m.contrast - this.ball.contrast) * k;
+            this.ball.samples = (this.ball.samples || 13) + 1;
+          }
+        }
       }
       const N = this.cfg.absentFrames;
       if (this.absentCount >= N && this.armedFn && !this.armedFn()) {
@@ -237,6 +247,58 @@ export class ShotDetector {
     return best;
   }
 
+  // Borde de la bola con precisión sub-píxel en 24 rayos (umbral a media altura POR RAYO: la bola
+  // está más oscura abajo) y círculo por mínimos cuadrados (Kåsa). Sin el sector de abajo.
+  fitCircleEdge(f, cx, cy, r0, bg) {
+    const { w, h, luma } = f;
+    const samp = (x, y) => {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      if (xi < 0 || yi < 0 || xi >= w - 1 || yi >= h - 1) return -1;
+      const fx = x - xi, fy = y - yi, o = yi * w + xi;
+      return (luma[o] * (1 - fx) + luma[o + 1] * fx) * (1 - fy) + (luma[o + w] * (1 - fx) + luma[o + w + 1] * fx) * fy;
+    };
+    const pts = [];
+    const N = 24;
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      if (sa > 0.45) continue; // hacia abajo
+      let inner = -1;
+      for (let d = 0.15 * r0; d <= 0.65 * r0; d += 0.5) inner = Math.max(inner, samp(cx + ca * d, cy + sa * d));
+      if (inner < 0 || inner - bg < 12) continue;
+      const thr = (inner + bg) / 2;
+      let pd = 0.45 * r0, pv = samp(cx + ca * pd, cy + sa * pd);
+      for (let d = pd + 0.25; d <= 1.9 * r0; d += 0.25) {
+        const v = samp(cx + ca * d, cy + sa * d);
+        if (v < 0) break;
+        if (v < thr) { const tt = (pv - thr) / Math.max(1e-6, pv - v); const de = pd + (d - pd) * tt; pts.push([cx + ca * de, cy + sa * de]); break; }
+        pv = v; pd = d;
+      }
+    }
+    if (pts.length < 10) return null;
+    // Kåsa: x² + y² + D x + E y + F = 0
+    let sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sz = 0, sxz = 0, syz = 0;
+    const n = pts.length;
+    for (const [x0, y0] of pts) {
+      const x = x0 - cx, y = y0 - cy, z = x * x + y * y;
+      sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; sz += z; sxz += x * z; syz += y * z;
+    }
+    // [sxx sxy sx; sxy syy sy; sx sy n] · [D E F] = −[sxz syz sz]
+    const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], B = [-sxz, -syz, -sz];
+    const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const dA = det3(A);
+    if (Math.abs(dA) < 1e-9) return null;
+    const col = (j) => A.map((row, i) => row.map((v, k) => (k === j ? B[i] : v)));
+    const Dd = det3(col(0)) / dA, Ee = det3(col(1)) / dA, Ff = det3(col(2)) / dA;
+    const xc = -Dd / 2, yc = -Ee / 2, R2 = xc * xc + yc * yc - Ff;
+    if (!(R2 > 0)) return null;
+    const R = Math.sqrt(R2);
+    let e2 = 0;
+    for (const [x0, y0] of pts) e2 += (Math.hypot(x0 - cx - xc, y0 - cy - yc) - R) ** 2;
+    const rms = Math.sqrt(e2 / n);
+    if (rms > Math.max(0.35, R * 0.12)) return null;
+    return { x: cx + xc, y: cy + yc, r: R, n, rms };
+  }
+
   // ¿Es un CÍRCULO AISLADO? Desde el centro, en 16 direcciones, el borde debe estar a la
   // misma distancia (como un círculo) y más allá debe haber fondo oscuro (no una zapatilla
   // o una rama que siguen siendo claras).
@@ -314,12 +376,20 @@ export class ShotDetector {
     if (n < 4) return null;
     // algo claro pegado por DEBAJO (tee, reflejo en el suelo): medir con la mitad de arriba,
     // si no el radio sale grande y la velocidad baja
-    if (nUp >= 3 && nDn > nUp * 1.18) {
-      const mean = (a) => a.reduce((s2, x) => s2 + x, 0) / a.length;
-      return { x: sxUp / nUp, y: cy, r: Math.sqrt((2 * nUp) / Math.PI), contrast: mean(inner) - mean(ring), bg, peak, attached: true };
+    const meanA = (a) => a.reduce((s2, x) => s2 + x, 0) / a.length;
+    let out;
+    if (nUp >= 3 && nDn > nUp * 1.18) out = { x: sxUp / nUp, y: cy, r: Math.sqrt((2 * nUp) / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak, attached: true };
+    else out = { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak };
+    // borde sub-píxel + ajuste de círculo (ignora abajo: tee, sombra, hierba). Es la escala mm/px:
+    // un 1 % de radio es un 1 % de velocidad
+    if (!this.cfg.noEdgeFit) {
+      for (let it = 0; it < 2; it++) {
+        const fit = this.fitCircleEdge(f, out.x, out.y, out.r, bg);
+        if (!fit || Math.abs(fit.r - out.r) > out.r * 0.35 || Math.hypot(fit.x - out.x, fit.y - out.y) > out.r * 0.5) break;
+        out = { ...out, x: fit.x, y: fit.y, r: fit.r, edge: fit.n, edgeRms: fit.rms };
+      }
     }
-    const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
-    return { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: mean(inner) - mean(ring), bg, peak };
+    return out;
   }
 
   // Velocidad (px/s) de la cabeza del palo en los fotogramas justo antes del impacto
@@ -360,6 +430,17 @@ export class ShotDetector {
   // quieta: se busca por diferencia con la imagen de antes del golpe. El palo
   // también se mueve, pero la bola siempre va por delante tras el impacto.
   analyze() {
+    const r = this.analyzeOnce({});
+    // con poca luz la estela de la bola es tenue: segundo intento mucho más sensible
+    // (promedia en una ventana del tamaño de la bola: el ruido baja ~5–9 veces, la estela no)
+    if (r && !r.ok && r.rejected && ['nofly', 'single', 'club', 'incoherent', 'weak'].includes(r.code)) {
+      const r2 = this.analyzeOnce({ sens: true });
+      if (r2 && r2.ok) { r2.sensitive = true; r2.confidence = Math.min(r2.confidence, 0.85); return r2; }
+    }
+    return r;
+  }
+
+  analyzeOnce(opts = {}) {
     const b = this.ball;
     const pre = this.pre;
     if (!pre || pre.length < 1) return null;
@@ -382,7 +463,8 @@ export class ShotDetector {
       sigma = Math.max(1.5, dd[Math.floor(dd.length / 2)] * 1.4826);
     }
     // umbral sobre la diferencia suavizada 3×3 (el ruido baja ~3 veces, la estela no)
-    const dThr = Math.max(6, (3.4 * sigma) / 3, contrastB * 0.05);
+    const rad = opts.sens ? Math.max(2, Math.min(5, Math.round(b.r * 0.6))) : 1;
+    const dThr = opts.sens ? Math.max(2.5, (3.6 * sigma) / (2 * rad + 1), contrastB * 0.025) : Math.max(6, (3.4 * sigma) / 3, contrastB * 0.05);
     this.lastNoise = sigma;
     // velocidad del palo justo antes del impacto (para no confundirlo con la bola)
     this.clubImpactT = 0;
@@ -390,6 +472,7 @@ export class ShotDetector {
     const detections = [];
     let prev = null;
     const cands = [];
+    const ballMassL = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
     for (let fi = 0; fi < frames.length; fi++) {
       const f = frames[fi];
       const x0 = dir > 0 ? Math.max(0, Math.floor(b.x + b.r * 1.6)) : 0;
@@ -403,7 +486,7 @@ export class ShotDetector {
         const ro = y * w, rr = (y - y0) * W - x0;
         for (let x = x0; x <= x1; x++) diff[rr + x] = f.luma[ro + x] - ref.luma[ro + x];
       }
-      const sm = box3(diff, W, H);
+      const sm = rad === 1 ? box3(diff, W, H) : boxN(diff, W, H, rad);
       const mask = new Uint8Array(W * H);
       for (let y = y0; y <= y1; y++) {
         const dy = b.y - y;
@@ -415,11 +498,13 @@ export class ShotDetector {
           if (ang > -0.2 && ang < 1.25) mask[k] = 1;
         }
       }
-      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null, sm);
+      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null, sm, f.rgba && ref.rgba ? ref.rgba.data : null);
       const list = [];
       for (const c of comps) {
         if (c.area < Math.PI * b.r * b.r * 0.22) continue;
-        if (c.chroma > 0.42) continue; // la bola es blanca: una mano, un guante de color o la hierba no
+        // lo que aparece es blanco (bola); una mano o un guante de color no. Solo si el cambio es intenso:
+        // en una estela muy tenue el color es puro ruido
+        if (c.chroma > 0.3 && c.mass / Math.max(1, c.area) > 22) continue;
         if (c.minor < D * 0.45 || c.minor > D * 2.6) continue; // ancho de la estela ≈ diámetro
         if (c.major > D * 26) continue;
         const dx = (c.x - b.x) * dir, dy = b.y - c.y;
@@ -434,7 +519,28 @@ export class ShotDetector {
         }
         list.push({ ...c, dist, fi, t: f.t });
       }
+      // estela partida en trozos (poca luz): unir los trozos alineados con el origen
+      list.sort((a2, b2) => a2.dist - b2.dist);
+      const merged = [];
+      for (const c of list) {
+        const ac = Math.atan2(b.y - c.y, (c.x - b.x) * dir);
+        const m = merged.find((q) => {
+          const aq = Math.atan2(b.y - q.y, (q.x - b.x) * dir);
+          // solo trozos que juntos no pesan más que una bola (nunca pegar la bola al palo)
+          return Math.abs(aq - ac) < 0.12 && Math.hypot(c.x - q.x, c.y - q.y) < (c.major + q.major) / 2 + D * 1.5 && ((q.mass || 0) + (c.mass || 0)) < ballMassL * 1.3;
+        });
+        if (!m) { merged.push({ ...c }); continue; }
+        const wa = Math.max(1, m.mass || m.area), wb = Math.max(1, c.mass || c.area), ws = wa + wb;
+        const gap = Math.hypot(c.x - m.x, c.y - m.y);
+        m.major = Math.max(m.major, c.major, gap + (m.major + c.major) / 2);
+        m.x = (m.x * wa + c.x * wb) / ws; m.y = (m.y * wa + c.y * wb) / ws;
+        m.minor = Math.max(m.minor, c.minor); m.area += c.area; m.mass = (m.mass || 0) + (c.mass || 0);
+        m.chroma = (m.chroma * wa + c.chroma * wb) / ws;
+        m.dist = Math.hypot((m.x - b.x) * dir, b.y - m.y);
+      }
+      list.length = 0; list.push(...merged);
       cands.push(list);
+      if (this.dbg) this.dbg.push({ fi, sens: !!opts.sens, list });
     }
     // elegir por fotograma: la más adelantada que siga una trayectoria coherente;
     // con dos posiciones ya hay velocidad: la siguiente debe caer donde se predice
@@ -502,7 +608,22 @@ export class ShotDetector {
     const ballMass = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
     for (const d of detections) d.massRatio = d.mass ? d.mass / ballMass : 1;
     const heavy = detections.filter((d) => d.massRatio > 2.0).length;
+    // estela demasiado tenue (se ve < 30 % de la luz de la bola): su posición no es fiable
+    const weak = detections.filter((d) => d.massRatio < 0.3).length;
+    if (weak * 2 >= detections.length) return reject('weak', 'La bola se veía demasiado tenue para medirla bien', 'La bola casi no se ve. Necesito más luz. Repite el golpe.');
     if (heavy * 2 > detections.length) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
+    // bola + palo pegados en un mismo punto (justo tras el impacto): la bola es la parte DELANTERA.
+    // Se recoloca ese punto con su borde delantero y la longitud de estela de los puntos limpios.
+    const light = detections.filter((d) => d.massRatio <= 1.6);
+    if (light.length && light.length < detections.length) {
+      const lm = light.reduce((a2, d) => a2 + d.major, 0) / light.length;
+      for (const d of detections) {
+        if (d.massRatio <= 1.6) continue;
+        const ux = (d.x - b.x), uy = (d.y - b.y), ul = Math.hypot(ux, uy) || 1;
+        const shift = Math.max(0, (d.major - lm) / 2);
+        d.x += (ux / ul) * shift; d.y += (uy / ul) * shift; d.fixed = true;
+      }
+    }
     let vx, vy, conf, t0;
     const pts = detections.map((d) => ({ t: d.t, x: (d.x - b.x) * dir, y: b.y - d.y }));
     let single = detections.length < 2;
@@ -631,6 +752,30 @@ function openMask(m, W, H, k) {
 }
 
 // Media 3×3 (suaviza ruido de sensor)
+// Media (2r+1)×(2r+1) separable con suma deslizante
+function boxN(src, W, H, r) {
+  const tmp = new Float32Array(W * H), out = new Float32Array(W * H), L = 2 * r + 1;
+  for (let y = 0; y < H; y++) {
+    const o = y * W; let acc = 0;
+    for (let x = 0; x < Math.min(W, r); x++) acc += src[o + x];
+    for (let x = 0; x < W; x++) {
+      if (x + r < W) acc += src[o + x + r];
+      if (x - r - 1 >= 0) acc -= src[o + x - r - 1];
+      tmp[o + x] = acc / L;
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let acc = 0;
+    for (let y = 0; y < Math.min(H, r); y++) acc += tmp[y * W + x];
+    for (let y = 0; y < H; y++) {
+      if (y + r < H) acc += tmp[(y + r) * W + x];
+      if (y - r - 1 >= 0) acc -= tmp[(y - r - 1) * W + x];
+      out[y * W + x] = acc / L;
+    }
+  }
+  return out;
+}
+
 function box3(src, W, H) {
   const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
   for (let y = 0; y < H; y++) { const o = y * W; for (let x = 1; x < W - 1; x++) tmp[o + x] = (src[o + x - 1] + src[o + x] + src[o + x + 1]) / 3; }
@@ -639,7 +784,7 @@ function box3(src, W, H) {
 }
 
 // Componentes conexas con momentos (orientación), brillo y croma (blancura)
-function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum) {
+function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef) {
   const lab = new Int32Array(W * H);
   const out = [];
   const stack = new Int32Array(W * H);
@@ -648,7 +793,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum) {
     if (!mask[i] || lab[i]) continue;
     label++;
     let sp = 0; stack[sp++] = i; lab[i] = label;
-    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0, sd = 0;
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0, sd = 0, cN = 0, cD = 0;
     let minx = 1e9, maxx = -1, miny = 1e9, maxy = -1;
     while (sp) {
       const c = stack[--sp];
@@ -658,7 +803,16 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum) {
       const gi = (y + oy) * lw + x + ox;
       sl += luma[gi];
       if (dsum) sd += dsum[c];
-      if (rgb && (n & 1)) { const j = gi * 4; const mx = Math.max(rgb[j], rgb[j + 1], rgb[j + 2]), mn = Math.min(rgb[j], rgb[j + 1], rgb[j + 2]); sc += (mx - mn) / Math.max(mx, 1); nc++; }
+      if (rgb && (n & 1)) {
+        const j = gi * 4;
+        if (rgbRef) {
+          // color de lo que ha APARECIDO (diferencia con el fotograma de referencia): una bola blanca suma
+          // lo mismo en R, G y B aunque esté muy desenfocada sobre hierba verde
+          const a = rgb[j] - rgbRef[j], b = rgb[j + 1] - rgbRef[j + 1], c2 = rgb[j + 2] - rgbRef[j + 2];
+          const mx = Math.max(a, b, c2), mn = Math.min(a, b, c2);
+          if (mx > 2) { cN += mx - Math.max(mn, -mx); cD += 2 * mx; } // ponderado por intensidad: los píxeles tenues (ruidosos) cuentan menos
+        } else { const mx = Math.max(rgb[j], rgb[j + 1], rgb[j + 2]), mn = Math.min(rgb[j], rgb[j + 1], rgb[j + 2]); sc += (mx - mn) / Math.max(mx, 1); nc++; }
+      }
       if (n > 40000) break;
       if (x > 0 && mask[c - 1] && !lab[c - 1]) { lab[c - 1] = label; stack[sp++] = c - 1; }
       if (x < W - 1 && mask[c + 1] && !lab[c + 1]) { lab[c + 1] = label; stack[sp++] = c + 1; }
@@ -671,7 +825,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum) {
     const tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
     const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     out.push({
-      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: nc ? sc / nc : 0, mass: sd,
+      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: rgbRef ? (cD ? cN / cD : 0) : nc ? sc / nc : 0, mass: sd,
       minx: minx + ox, maxx: maxx + ox, miny: miny + oy, maxy: maxy + oy,
       major: Math.sqrt(Math.max(tr / 2 + disc, 0)) * 4, minor: Math.sqrt(Math.max(tr / 2 - disc, 0)) * 4,
       angle: 0.5 * Math.atan2(2 * cxy, cxx - cyy),

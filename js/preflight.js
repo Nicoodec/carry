@@ -97,6 +97,7 @@ export class Preflight {
     this.setDrawMode(Rig.get()?.hitZone ? false : 'hit', true);
     // prueba de la mano: se marca en verde cuando la detecta
     this.handSeen = false;
+    if (this.tracker?.arm) this.tracker.arm.quiet = true;
     if (this.tracker?.arm) this.offHand = this.tracker.arm.on((t) => { if (t === 'hand' && !this.handSeen) { this.handSeen = true; say('Mano detectada. Así se arma cada golpe.', { interrupt: true }); this.lastSpeakT = performance.now(); } });
     document.body.append(this.el);
     v.play().catch(() => {});
@@ -397,6 +398,7 @@ export class Preflight {
     clearInterval(this.timer);
     window.removeEventListener('devicemotion', this._motion);
     if (this.offHand) this.offHand();
+    if (this.tracker?.arm) this.tracker.arm.quiet = false;
     // guardar la zona de la bola: el trípode siempre está en el mismo sitio
     const T = this.tracker, b = T.detector.ball || T.detector.cand;
     if (b && T.canvas.width) Rig.save({ ballZone: { x: b.x / T.canvas.width, y: b.y / T.canvas.height, r: b.r / T.canvas.width }, targetDir: Settings.data.targetDir, bgRef: thumbToB64(sceneThumb(T.canvas)) });
