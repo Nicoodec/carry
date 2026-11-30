@@ -373,8 +373,9 @@ function textSprite(text, opts = {}) {
 
 // ═════════════════════════════════════════════════════════════
 export class GolfScene {
-  constructor(container) {
+  constructor(container, opts = {}) {
     this.container = container;
+    this.maxFps = opts.maxFps || 0; // límite (portada: ahorra batería)
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -398,9 +399,11 @@ export class GolfScene {
     window.addEventListener('resize', this._resize);
     this.resize();
     this.running = true;
-    const loop = () => {
+    const loop = (now) => {
       if (!this.running) return;
       requestAnimationFrame(loop);
+      if (this.paused || document.hidden) return;
+      if (this.maxFps) { if (now - (this._lastT || 0) < 1000 / this.maxFps - 3) return; this._lastT = now; }
       this.frame();
     };
     requestAnimationFrame(loop);

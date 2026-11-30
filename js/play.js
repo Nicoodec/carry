@@ -7,7 +7,7 @@ import { buildHole, buildRange, courseLayout, COURSES, THEMES, TEES, ARCH, plays
 import { simulateShot, airDensity, SURF, GROUND, puttSpeedFor, flatWorld } from './physics.js';
 import { swingToImpact, impactToBall, stockImpact, estimateFromMeasurement, puttImpact } from './clubs.js';
 import { Settings, Rounds, Shots, Records, newId } from './state.js';
-import { modal, toast, tiles, icon, seg, celebrate } from './ui.js';
+import { modal, toast, tiles, icon, seg, celebrate, countUp } from './ui.js';
 import { sfxStrike, sfxLand, sfxCup, sfxTree, sfxCheer, say, ambience, unlockAudio, sfxUI } from './audio.js';
 import { CameraSource } from './lm.js';
 import { compactTrajectory, drawSide, drawTop } from './charts.js';
@@ -850,13 +850,19 @@ export class PlayMode {
   showShotPanel(shot, isPutt) {
     const c = Settings.clubs.find((x) => x.id === shot.club);
     this.shotPanel.innerHTML = '';
-    const keys = isPutt ? ['ballSpeed', 'hla', 'total', 'toPin'] : this.isRange ? RANGE_TILES : SIM_TILES;
+    let keys = isPutt ? ['ballSpeed', 'hla', 'total', 'toPin'] : this.isRange ? RANGE_TILES : SIM_TILES;
+    // golpe normal: el CARRY en grande, como en un launch monitor de estudio
+    const heroBlock = !isPutt && shot.carry != null ? h('div', { class: 'sp-hero' },
+      h('div', { class: 'sp-carry' }, h('span', { class: 'k' }, 'Carry'), h('div', { class: 'v' }, Units.d(shot.carry, 1), h('small', {}, Units.dl()))),
+      h('div', { class: 'sp-total' }, h('span', { class: 'k' }, 'Total'), h('div', { class: 'v' }, Units.d(shot.total, 1), h('small', {}, Units.dl())))) : null;
+    if (heroBlock) keys = keys.filter((k) => k !== 'carry' && k !== 'total');
     this.shotPanel.append(
       h('div', { class: 'head' }, h('b', {}, c?.name || shot.club), shot.mishit ? h('span', { class: 'chip', style: 'color:#ff4d4f' }, shot.mishit) : null, h('span', {}, shot.estimated ? 'Cámara · spin estimado' : 'Simulado'),
         !this.isRange && !isPutt ? h('button', { class: 'btn small', onclick: (e) => { e.stopPropagation(); this.shotPanel.classList.add('hide'); this.replay(); } }, '▶ Repetición') : null),
-      tiles(keys, shot),
+      h('div', { class: 'sp-body' }, heroBlock, tiles(keys, shot)),
     );
     this.shotPanel.classList.remove('hide');
+    countUp(this.shotPanel);
     clearTimeout(this._spT);
     this._spT = setTimeout(() => this.shotPanel.classList.add('hide'), isPutt ? 3500 : 6000);
   }
@@ -1107,7 +1113,7 @@ export class PlayMode {
     if (!this.isRange && Settings.data.mulligans && this.lastRes && this.cur.strokes > 0 && this.cur.prev) {
       items.push(['Mulligan (repetir golpe)', () => this.mulligan()]);
     }
-    items.push(['📖 Cómo usar', () => {
+    items.push(['Cómo usar', () => {
       const ov = h('div', { class: 'screen active', style: 'z-index:55;background:var(--bg)' });
       document.body.append(ov);
       renderGuide(ov, (dest) => { ov.remove(); if (dest === 'setup' && this.cam) this.cam.openCalib(); }, 'close');

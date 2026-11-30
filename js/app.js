@@ -10,6 +10,8 @@ import { Preflight, chooseCameraWizard } from './preflight.js';
 import { Rig, KIND_LABEL } from './rig.js';
 import { renderGuide } from './guide.js';
 import { renderDiag } from './diag.js';
+import { HomeHero, holeOfTheDay } from './hero.js';
+import { courseThumb } from './thumbs.js';
 import { PlayMode, PCOLORS } from './play.js';
 import { modal, toast, seg, toggle, row, select, icon } from './ui.js';
 import { unlockAudio, setVoice, setSoundEnabled, sfxUI } from './audio.js';
@@ -33,8 +35,8 @@ export function nav(id, params) {
   el.classList.add('active');
   current = id;
   window.__carry = { nav, get ctl() { return currentCtl; } };
-  if (id === 'home') renderHome(el);
-  else if (id === 'courses') renderCourses(el, params);
+  if (id === 'home') currentCtl = renderHome(el);
+  else if (id === 'courses') currentCtl = renderCourses(el, params);
   else if (id === 'settings') renderSettings(el);
   else if (id === 'stats') renderStats(el);
   else if (id === 'setup') { currentCtl = renderSetup(el); }
@@ -44,31 +46,6 @@ export function nav(id, params) {
   else if (id === 'play') { currentCtl = new PlayMode(el, nav, params); currentCtl.mount(); }
   // modo horizontal recomendado en simulador
   if ((id === 'play' || id === 'lm') && window.screen.orientation?.lock) window.screen.orientation.lock('landscape').catch(() => {});
-}
-
-// ── Arte de las tarjetas ──
-const ART = {
-  lm: `<svg viewBox="0 0 150 150"><defs><radialGradient id="gb" cx="35%" cy="30%"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#b8c0bd"/></radialGradient></defs>
-  <path d="M10 125 Q70 10 140 60" stroke="#ff5a1f" stroke-width="4" fill="none" stroke-linecap="round" stroke-dasharray="1 9"/>
-  <path d="M10 125 Q60 30 112 42" stroke="#ff5a1f" stroke-width="4" fill="none" stroke-linecap="round"/>
-  <circle cx="112" cy="42" r="12" fill="url(#gb)"/>
-  <rect x="18" y="100" width="34" height="22" rx="5" fill="#222" stroke="#555"/><circle cx="27" cy="111" r="5" fill="#111" stroke="#ff5a1f"/></svg>`,
-  play: `<svg viewBox="0 0 150 150"><ellipse cx="80" cy="110" rx="60" ry="22" fill="#3a8f3e"/><ellipse cx="80" cy="108" rx="40" ry="13" fill="#57b84e"/>
-  <path d="M82 108 V40" stroke="#eee" stroke-width="3"/><path d="M82 40 L114 50 L82 60 Z" fill="#e0262b"/>
-  <ellipse cx="82" cy="108" rx="4" ry="1.6" fill="#111"/><circle cx="40" cy="120" r="3" fill="#fff"/></svg>`,
-  range: `<svg viewBox="0 0 150 150"><path d="M0 120 L150 90 L150 150 L0 150Z" fill="#2c6a34"/>
-  ${[30, 60, 95, 125].map((x, i) => `<path d="M${x} ${115 - i * 7} V${85 - i * 7}" stroke="#fff" stroke-width="2"/><path d="M${x} ${85 - i * 7} l12 4 -12 4z" fill="#e0262b"/>`).join('')}
-  <path d="M10 125 Q60 20 120 80" stroke="#ffb020" stroke-width="3" fill="none"/></svg>`,
-  stats: `<svg viewBox="0 0 150 150">${[30, 55, 80, 105].map((x, i) => `<rect x="${x}" y="${110 - (i + 1) * 18}" width="16" height="${(i + 1) * 18}" rx="3" fill="${['#4aa3ff', '#3ddc84', '#ffb020', '#ff5a1f'][i]}"/>`).join('')}</svg>`,
-};
-
-function setupCard() {
-  const rig = Rig.get();
-  const ok = rig && rig.deviceId && rig.ballZone;
-  return h('button', { class: 'card setup', style: 'min-height:auto;margin-top:14px;width:100%', onclick: () => nav('setup') },
-    h('span', { class: 'tag', style: `color:${ok ? '#3ddc84' : '#ffb020'}` }, ok ? '✓ Trípode preparado' : '● Primer paso'),
-    h('h3', {}, 'Preparar cámara y trípode'),
-    h('p', { style: 'max-width:none' }, ok ? `${rig.label} · ${rig.fps} fps · bola en su sitio. Repite si mueves el trípode.` : 'Elige la mejor cámara del iPhone y coloca la bola con ayuda de la voz. Solo hace falta una vez.'));
 }
 
 // Pantalla de montaje: elegir cámara + preparación guiada
@@ -105,23 +82,60 @@ function renderHome(el) {
   el.innerHTML = '';
   const rounds = Rounds.all().filter((r) => r.done);
   const shots = Shots.all();
+  const rec = Records.get();
   const best = rounds.length ? Math.min(...rounds.map((r) => Object.values(r.scores).reduce((a, b) => a + b, 0) - r.holes.length * 3)) : null;
-  el.append(h('div', { class: 'scroll' },
-    h('div', { class: 'hero' }, h('div', { class: 'logo' }), h('div', { class: 'brand' }, 'CARRY', h('small', {}, 'Launch monitor · Simulador par 3'))),
-    h('div', { class: 'cards' },
-      h('button', { class: 'card lm', onclick: () => nav('lm') }, h('div', { class: 'art', html: ART.lm }), h('span', { class: 'tag' }, 'Cámara'), h('h3', {}, 'Launch Monitor'), h('p', {}, 'Pon el iPhone en el trípode: velocidad, salida, carry y total de cada bola.')),
-      h('button', { class: 'card play', onclick: () => nav('courses') }, h('div', { class: 'art', html: ART.play }), h('span', { class: 'tag' }, `Bola real · ${COURSES.length} campos · ${COURSES.length * 18} hoyos`), h('h3', {}, 'Jugar campo par 3'), h('p', {}, 'Golpeas bolas de verdad delante del iPhone y juegas el hoyo en 3D, como en un simulador.')),
-      h('button', { class: 'card range', onclick: () => nav('play', { mode: 'range', source: Settings.data.shotSource }) }, h('div', { class: 'art', html: ART.range }), h('span', { class: 'tag' }, 'Prácticas'), h('h3', {}, 'Campo de prácticas 3D'), h('p', {}, 'Dianas de 50 a 240 m con trazador y dispersión.')),
-      h('button', { class: 'card stats', onclick: () => nav('stats') }, h('div', { class: 'art', html: ART.stats }), h('span', { class: 'tag' }, `${shots.length} golpes · ${rounds.length} rondas`), h('h3', {}, 'Mis datos'), h('p', {}, best != null ? `Mejor ronda: ${best === 0 ? 'par' : best > 0 ? '+' + best : best}. Distancias por palo.` : 'Distancias por palo, dispersión y rondas.')),
-    ),
-    setupCard(),
-    h('div', { class: 'home-foot' },
-      h('button', { class: 'btn primary', onclick: () => nav('guide') }, '📖 Cómo usar'),
-      h('button', { class: 'btn', onclick: () => nav('settings') }, icon('gear'), 'Ajustes'),
-      h('button', { class: 'btn', onclick: () => showInstallHelp() }, 'Instalar en el iPhone'),
-    ),
-    h('p', { class: 'small muted center mt' }, 'Optimizado para iPhone 17 Pro · Usa el móvil en horizontal para jugar'),
-  ));
+  const rig = Rig.get();
+  const rigOk = rig && rig.deviceId && (rig.ballZone || rig.hitZone);
+  const day = holeOfTheDay();
+  const toPar = (v) => (v == null ? '—' : v === 0 ? 'E' : v > 0 ? '+' + v : String(v));
+
+  // ── Portada: hoyo del día en 3D, en directo ──
+  const stage = h('div', { class: 'hero-stage' });
+  const playDay = () => nav('play', { mode: 'round', courseId: day.course.id, holes: [day.info.number], tee: Settings.data.tee, source: Settings.data.shotSource, game: 'stroke', players: [Settings.data.playerName || 'Jugador'] });
+  const hero = h('section', { class: 'hero2' },
+    stage,
+    h('div', { class: 'hero-shade' }),
+    h('header', { class: 'hero-top' },
+      h('div', { class: 'wordmark' }, h('span', { class: 'mark' }), h('span', {}, 'CARRY')),
+      h('button', { class: 'btn icon glass', 'aria-label': 'Ajustes', onclick: () => nav('settings') }, icon('gear'))),
+    h('div', { class: 'hero-copy' },
+      h('div', { class: 'eyebrow' }, h('i', { class: 'live' }), 'Hoyo del día'),
+      h('h1', {}, day.course.name),
+      h('p', { class: 'hero-sub num' }, `Hoyo ${day.info.number} · ${ARCH[day.info.arch]?.name || 'Par 3'} · ${Units.d(day.info.length * (TEES[Settings.data.tee]?.scale || 1), 0)} ${Units.dl()}`),
+      h('div', { class: 'hero-actions' },
+        h('button', { class: 'btn primary xl', onclick: () => { Settings.set('lastCourse', day.course.id); nav('courses'); } }, icon('play'), 'Jugar'),
+        h('button', { class: 'btn glass xl', onclick: playDay }, 'Este hoyo'))),
+  );
+
+  const metric = (v, k) => h('div', { class: 'metric' }, h('b', { class: 'num' }, v), h('span', {}, k));
+  const tile = (cls, ic, title, sub, onclick) => h('button', { class: 'mtile ' + cls, onclick }, h('span', { class: 'mt-ic' }, icon(ic)), h('b', {}, title), h('small', {}, sub));
+  const rowLink = (ic, title, sub, onclick) => h('button', { class: 'linkrow', onclick }, h('span', { class: 'lr-ic' }, icon(ic)), h('span', { class: 'lr-t' }, title, sub ? h('small', {}, sub) : null), icon('chev', 'lr-chev'));
+
+  const body = h('div', { class: 'home-body' },
+    h('button', { class: 'rigchip' + (rigOk ? ' ok' : ''), onclick: () => nav('setup') },
+      h('i', { class: 'dot' }),
+      h('span', {}, rigOk ? `Trípode listo · ${rig.label || 'cámara'}${rig.fps ? ' · ' + rig.fps + ' fps' : ''}` : 'Prepara la cámara y el trípode'),
+      icon('chev', 'lr-chev')),
+    h('div', { class: 'metrics' },
+      metric(shots.length, 'golpes'), metric(rounds.length, 'rondas'), metric(toPar(best), 'mejor ronda'), metric(rec.aces.length, rec.aces.length === 1 ? 'hoyo en uno' : 'hoyos en uno')),
+    h('div', { class: 'mtiles' },
+      tile('t-lm', 'radar', 'Launch Monitor', 'Velocidad, salida, carry', () => nav('lm')),
+      tile('t-play', 'course', 'Campos', `${COURSES.length} campos · ${COURSES.length * 18} hoyos`, () => nav('courses')),
+      tile('t-range', 'target', 'Prácticas', 'Dianas de 50 a 240 m', () => nav('play', { mode: 'range', source: Settings.data.shotSource })),
+      tile('t-stats', 'stats', 'Mis datos', 'Distancias por palo', () => nav('stats'))),
+    h('div', { class: 'linklist' },
+      rowLink('tripod', 'Preparar cámara y trípode', rigOk ? 'Repite si mueves el trípode' : 'Solo la primera vez · guiado por voz', () => nav('setup')),
+      rowLink('book', 'Cómo usar CARRY', 'Paso a paso, con dibujos', () => nav('guide')),
+      rowLink('download', 'Instalar en el iPhone', 'Pantalla completa y sin conexión', () => showInstallHelp())),
+    h('footer', { class: 'home-foot2' }, h('span', { class: 'mark sm' }), 'CARRY · Launch monitor y simulador par 3'),
+  );
+  const page = h('div', { class: 'home2' }, hero, body);
+  el.append(page);
+  // entrada escalonada
+  [...body.children].forEach((c, i) => { c.style.animationDelay = `${120 + i * 60}ms`; c.classList.add('rise'); });
+  const hh = new HomeHero(stage);
+  hh.start().catch((e) => console.warn('portada 3D', e));
+  return { unmount() { hh.dispose(); } };
 }
 
 // ── Miniatura procedural para cada campo ──
@@ -219,21 +233,50 @@ function renderCourses(el) {
     if (players.length < 4) playersBox.append(h('button', { class: 'row', style: 'width:100%;color:#3ddc84;font-weight:700', onclick: () => { players.push(`Jugador ${players.length + 1}`); Settings.set('players', players.slice()); renderPlayers(); } }, '＋ Añadir jugador'));
   };
   renderPlayers();
-  const list = h('div', {});
-  const renderList = () => {
-    list.innerHTML = '';
-    for (const c of COURSES) {
-      const cv = h('canvas');
-      const L = courseLayout(c);
-      const card = h('button', { class: 'course-card' + (c.id === sel ? ' sel' : ''), onclick: () => { sel = c.id; Settings.set('lastCourse', sel); renderList(); } }, cv,
-        h('div', { class: 'info' }, h('h3', {}, c.name), h('p', {}, c.desc),
-          h('div', { class: 'meta' }, `${THEMES[c.theme].label.toUpperCase()} · ${TIMES[c.time].label.toUpperCase()} · PAR 54 · ${Units.d(L.holes.reduce((a, x) => a + x.length, 0) * TEES[tee].scale, 0)} ${Units.dl()} · ${c.rating.toUpperCase()}`),
-          c.id === sel ? h('div', { class: 'archs' }, ...[...new Set(L.holes.map((x) => x.arch))].map((k) => h('span', { class: 'chip' }, ARCH[k].name))) : null));
-      paintCourseArt(cv, c);
-      list.append(card);
-    }
+  // ── Carrusel de campos con su hoyo más bonito en 3D ──
+  const list = h('div', { class: 'cc-rail' });
+  const detail = h('div', { class: 'cc-detail' });
+  const cards = new Map();
+  const renderDetail = () => {
+    const c = COURSES.find((x) => x.id === sel) || COURSES[0];
+    const L = courseLayout(c);
+    const total = L.holes.reduce((a, x) => a + x.length, 0) * TEES[tee].scale;
+    const archs = [...new Set(L.holes.map((x) => x.arch))];
+    detail.innerHTML = '';
+    detail.append(
+      h('div', { class: 'cc-stats' },
+        h('div', {}, h('b', { class: 'num' }, '54'), h('span', {}, 'par')),
+        h('div', {}, h('b', { class: 'num' }, Units.d(total, 0)), h('span', {}, Units.dl() + ' totales')),
+        h('div', {}, h('b', {}, c.rating), h('span', {}, 'dificultad')),
+        h('div', {}, h('b', {}, TIMES[c.time].label), h('span', {}, 'luz'))),
+      h('p', { class: 'cc-desc' }, c.desc),
+      h('div', { class: 'archs' }, ...archs.map((k) => h('span', { class: 'chip' }, ARCH[k].name))));
+    for (const [id, el2] of cards) el2.classList.toggle('sel', id === sel);
   };
-  renderList();
+  for (const c of COURSES) {
+    const cv = h('canvas');
+    const img = h('img', { class: 'cc-img', alt: '' });
+    const card = h('button', { class: 'cc-card' + (c.id === sel ? ' sel' : ''), onclick: () => { sel = c.id; Settings.set('lastCourse', sel); renderDetail(); card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } },
+      cv, img, h('div', { class: 'cc-shade' }),
+      h('div', { class: 'cc-info' }, h('span', { class: 'cc-theme' }, THEMES[c.theme].label), h('h3', {}, c.name)));
+    paintCourseArt(cv, c);
+    cards.set(c.id, card);
+    list.append(card);
+  }
+  // miniaturas reales en orden: primero la elegida
+  const order = [COURSES.find((x) => x.id === sel), ...COURSES.filter((x) => x.id !== sel)].filter(Boolean);
+  let alive = true;
+  (async () => {
+    for (const c of order) {
+      if (!alive || !el.isConnected) break;
+      const url = await courseThumb(c).catch(() => null);
+      const card = cards.get(c.id);
+      if (url && card) { const im = card.querySelector('.cc-img'); im.onload = () => im.classList.add('on'); im.src = url; }
+    }
+  })();
+  const renderList = () => renderDetail();
+  renderDetail();
+  requestAnimationFrame(() => cards.get(sel)?.scrollIntoView({ inline: 'center', block: 'nearest' }));
   const holeSel = h('input', { type: 'number', min: 1, max: 18, value: 1, style: 'width:70px' });
   const camBox = h('div', { class: source === 'camera' ? '' : 'hidden' },
     h('div', { class: 'section' }, 'Bola real con la cámara'),
@@ -247,9 +290,10 @@ function renderCourses(el) {
     ),
   );
   holeSel.oninput = () => (singleHole = +holeSel.value);
-  el.append(h('div', { class: 'scroll' },
+  el.append(h('div', { class: 'scroll cc-page' },
     h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('home') }, icon('back')), h('h2', {}, 'Elegir campo')),
     list,
+    detail,
     h('div', { class: 'section' }, 'Jugadores (por turnos con la misma cámara)'),
     h('div', { class: 'list' }, playersBox),
     h('div', { class: 'section' }, 'Partida'),
@@ -266,12 +310,13 @@ function renderCourses(el) {
       row('Sobrevuelo del hoyo', toggle(Settings.data.flyover, (v) => Settings.set('flyover', v))),
     ),
     camBox,
-    h('button', { class: 'btn primary block mt', style: 'height:54px;font-size:17px', onclick: () => {
+    h('div', { style: 'height:84px' }),
+  ), h('div', { class: 'cta-bar' }, h('button', { class: 'btn primary xl block', onclick: () => {
       unlockAudio();
       const holes = holesMode === 'front' ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : holesMode === 'back' ? [10, 11, 12, 13, 14, 15, 16, 17, 18] : holesMode === 'one' ? [Math.min(18, Math.max(1, singleHole))] : Array.from({ length: 18 }, (_, i) => i + 1);
       nav('play', { mode: 'round', courseId: sel, holes, tee, source, game, players: players.map((x, i) => x.trim() || `Jugador ${i + 1}`) });
-    } }, icon('flag'), 'Salir al tee'),
-  ));
+    } }, icon('flag'), 'Salir al tee')));
+  return { unmount() { alive = false; } };
 }
 
 function renderSettings(el) {
@@ -338,6 +383,10 @@ function renderSettings(el) {
   renderBag(); renderGap();
 }
 
+function emptyState(ic, title, text, cta, onclick) {
+  return h('div', { class: 'empty2' }, h('span', { class: 'e-ic' }, icon(ic)), h('b', {}, title), h('p', {}, text), cta ? h('button', { class: 'btn small primary', onclick }, cta) : null);
+}
+
 function recordsBlock() {
   const R = Records.get();
   const best = Object.entries(R.best).map(([k, v]) => {
@@ -350,9 +399,9 @@ function recordsBlock() {
   const cnt = R.counts || {};
   return h('div', {},
     h('div', { class: 'section' }, 'Récords'),
-    h('div', { class: 'tiles', style: 'grid-template-columns:repeat(4,1fr)' },
-      ...[['Hoyos en uno', R.aces.length], ['Eagles', cnt.eagles || 0], ['Birdies', cnt.birdies || 0], ['Pares', cnt.pars || 0]].map(([k, v]) => h('div', { class: 'tile hl' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v)))),
-    R.aces.length ? h('div', { class: 'list mt' }, ...R.aces.slice().reverse().map((a) => h('div', { class: 'row' }, h('div', { style: 'font-size:22px' }, '🎯'), h('div', { class: 'lbl' }, `${a.course} · hoyo ${a.hole}`, h('small', {}, `${a.player} · ${a.dist} m · ${a.club} · ${fmtDate(a.ts)}`))))) : null,
+    h('div', { class: 'metrics' },
+      ...[['Ases', R.aces.length], ['Eagles', cnt.eagles || 0], ['Birdies', cnt.birdies || 0], ['Pares', cnt.pars || 0]].map(([k, v]) => h('div', { class: 'metric' }, h('b', { class: 'num' }, v), h('span', {}, k)))),
+    R.aces.length ? h('div', { class: 'list mt' }, ...R.aces.slice().reverse().map((a) => h('div', { class: 'row' }, h('span', { class: 'lr-ic', style: 'color:#ffb020' }, icon('trophy')), h('div', { class: 'lbl' }, `${a.course} · hoyo ${a.hole}`, h('small', {}, `${a.player} · ${a.dist} m · ${a.club} · ${fmtDate(a.ts)}`))))) : null,
     best.length ? h('div', { class: 'list mt' }, ...best) : h('p', { class: 'small muted' }, 'Termina una vuelta completa (9 o 18 hoyos) para guardar tu mejor resultado en cada campo.'),
   );
 }
@@ -379,7 +428,7 @@ function renderStats(el) {
     h('div', { class: 'section' }, 'Distancias por palo'),
     order.length ? h('div', { class: 'list', style: 'overflow-x:auto' }, h('table', { class: 'dtable' },
       h('tr', {}, h('th', {}, 'Palo'), h('th', {}, 'N'), h('th', {}, `Bola ${Units.sl()}`), h('th', {}, 'Salida'), h('th', {}, `Carry`), h('th', {}, '±'), h('th', {}, 'Total'), h('th', {}, 'Altura')),
-      ...order.map((c) => { const a = by[c]; return h('tr', {}, h('td', {}, h('span', { style: `color:${clubColor(c)};font-weight:700` }, c)), h('td', {}, a.length), h('td', {}, Units.s(mean(a.map((s) => s.ballSpeed)))), h('td', {}, mean(a.map((s) => s.vla)).toFixed(1)), h('td', {}, Units.d(mean(a.map((s) => s.carry)))), h('td', {}, Units.d(std(a.map((s) => s.carry)))), h('td', {}, Units.d(mean(a.map((s) => s.total)))), h('td', {}, Units.d(mean(a.map((s) => s.height))))); }))) : h('div', { class: 'empty' }, 'Sin golpes todavía: usa el Launch Monitor o el campo de prácticas.'),
+      ...order.map((c) => { const a = by[c]; return h('tr', {}, h('td', {}, h('span', { style: `color:${clubColor(c)};font-weight:700` }, c)), h('td', {}, a.length), h('td', {}, Units.s(mean(a.map((s) => s.ballSpeed)))), h('td', {}, mean(a.map((s) => s.vla)).toFixed(1)), h('td', {}, Units.d(mean(a.map((s) => s.carry)))), h('td', {}, Units.d(std(a.map((s) => s.carry)))), h('td', {}, Units.d(mean(a.map((s) => s.total)))), h('td', {}, Units.d(mean(a.map((s) => s.height))))); }))) : emptyState('radar', 'Aún no hay golpes', 'Cada bola que leas con el Launch Monitor o en el campo de prácticas aparece aquí: distancias por palo, dispersión y trayectorias.', 'Abrir Launch Monitor', () => nav('lm')),
     order.length ? h('div', {}, h('div', { class: 'section' }, 'Trayectorias y dispersión'), chips, chartBox) : null,
     recordsBlock(),
     h('div', { class: 'section' }, 'Rondas'),
@@ -389,7 +438,7 @@ function renderStats(el) {
       const d = strokes - par;
       return h('div', { class: 'row' }, h('div', { class: 'lbl' }, r.courseName, h('small', {}, `${fmtDate(r.startTs)} · ${Object.keys(r.scores).length} hoyos · barras ${TEES[r.tee]?.label || ''}${r.done ? '' : ' · sin terminar'}`)),
         h('div', { class: 'num', style: 'font-size:20px;font-weight:800' }, strokes, h('span', { class: 'small muted' }, ` (${d === 0 ? 'E' : d > 0 ? '+' + d : d})`)));
-    })) : h('div', { class: 'empty' }, 'Aún no has jugado ninguna ronda.'),
+    })) : emptyState('course', 'Ninguna ronda todavía', 'Elige uno de los 12 campos y sal al tee.', 'Elegir campo', () => nav('courses')),
   ));
   if (order.length) draw();
 }
@@ -408,8 +457,40 @@ function showInstallHelp() {
   ));
 }
 
+// ── Intro: la bola dibuja su vuelo y aterriza; aparece la marca ──
+function splash() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const el = h('div', { class: 'splash', html: `
+    <svg class="sp-arc" viewBox="0 0 320 140" aria-hidden="true">
+      <defs><linearGradient id="spg" x1="0" x2="1"><stop offset="0" stop-color="#ff5a1f" stop-opacity="0"/><stop offset="0.35" stop-color="#ff5a1f"/><stop offset="1" stop-color="#ffb020"/></linearGradient></defs>
+      <path class="sp-trace" d="M20 128 C 90 -10, 210 -18, 288 116" fill="none" stroke="url(#spg)" stroke-width="3.5" stroke-linecap="round"/>
+      <circle class="sp-ball" r="6.5" fill="#fff"/>
+      <ellipse class="sp-land" cx="288" cy="122" rx="16" ry="3.5" fill="none" stroke="#ffb020" stroke-width="2"/>
+    </svg>
+    <div class="sp-word">${'CARRY'.split('').map((c, i) => `<span style="animation-delay:${0.78 + i * 0.06}s">${c}</span>`).join('')}</div>
+    <div class="sp-tag">Launch monitor · Simulador par 3</div>` });
+  document.body.append(el);
+  // la bola sigue la curva (SMIL no es fiable en iOS: se mueve con JS)
+  const path = el.querySelector('.sp-trace'), ball = el.querySelector('.sp-ball');
+  const L = path.getTotalLength();
+  path.style.strokeDasharray = L; path.style.strokeDashoffset = L;
+  const t0 = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / 820);
+    const e = 1 - Math.pow(1 - t, 2.2);
+    const p = path.getPointAtLength(L * e);
+    ball.setAttribute('cx', p.x); ball.setAttribute('cy', p.y);
+    path.style.strokeDashoffset = L * (1 - e);
+    if (t < 1) requestAnimationFrame(step); else el.classList.add('landed');
+  };
+  requestAnimationFrame(step);
+  setTimeout(() => el.classList.add('out'), 1750);
+  setTimeout(() => el.remove(), 2400);
+}
+
 // ── Arranque ──
 function boot() {
+  splash();
   setVoice(Settings.data.voice);
   setSoundEnabled(Settings.data.sound);
   // en cada toque: iOS suspende el audio al salir de la app y hay que reanudarlo

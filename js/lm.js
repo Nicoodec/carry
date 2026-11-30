@@ -5,7 +5,7 @@ import { h, $, Units, mean, std, fmtDate, clamp } from './util.js';
 import { LiveTracker, VideoFileAnalyzer, LENSES } from './tracker.js';
 import { Settings, Shots, newId } from './state.js';
 import { shotFromMeasurement, storableShot } from './shotcalc.js';
-import { modal, toast, tiles, seg, toggle, row, select, icon, sideFmt } from './ui.js';
+import { modal, toast, tiles, seg, toggle, row, select, icon, sideFmt, countUp } from './ui.js';
 import { drawSide, drawTop, clubColor } from './charts.js';
 import { say, sfxStrike, unlockAudio, sfxBeep, isSpeaking } from './audio.js';
 import { CLUB_IDS, clubById } from './clubs.js';
@@ -398,6 +398,7 @@ export class LaunchMonitor {
     const t = tiles(LM_TILES, shot);
     t.querySelectorAll('.tile').forEach((el) => el.classList.add('flash'));
     this.tileBox.append(t);
+    countUp(t);
     sfxStrike(['DR', '3W', '5W', 'HY'].includes(this.club) ? 'wood' : this.club === 'PT' ? 'putter' : 'iron');
     const cname = clubById(this.club).name;
     if (this.club === 'PT') say(`Putt. ${Units.s(shot.ballSpeed, 1)} ${Units.speed === 'mph' ? 'millas' : 'kilómetros por hora'}. Rodaría ${Units.d(shot.total, 1)} ${Units.dist === 'yd' ? 'yardas' : 'metros'}.`);
