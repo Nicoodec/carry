@@ -62,8 +62,25 @@ class Scene {
     const ang = -1.2 + sw * 2.6;
     g.strokeStyle = `rgb(${70 * L},${70 * L},${75 * L})`; g.lineWidth = 5;
     g.beginPath(); g.moveTo(bx - 10, by - 150); g.lineTo(bx - 10 + Math.sin(ang) * 140, by - 150 + Math.cos(ang) * 140); g.stroke();
+    // mano levantada (para armar): en el recuadro que use la app
+    const now = performance.now();
+    if (this.handUntil && now < this.handUntil && typeof window !== 'undefined' && window.__armZoneN) {
+      const z = window.__armZoneN, cx = (z.x0 + z.x1) / 2 * W, cy = (z.y0 + z.y1) / 2 * H;
+      const hw = (z.x1 - z.x0) * W * 0.28, hh = (z.y1 - z.y0) * H * 0.5;
+      g.fillStyle = `rgb(${Math.min(255, 200 * L)},${Math.min(255, 160 * L)},${Math.min(255, 130 * L)})`;
+      g.beginPath(); g.ellipse(cx, cy, hw, hh, 0, 0, 7); g.fill();
+      g.fillRect(cx - hw * 0.35, cy, hw * 0.7, H); // brazo
+    }
+    // mano moviendo la bola despacio (no es un golpe)
+    if (this.nudge) {
+      const k = Math.min(1, (now - this.nudge.t) / 700);
+      this.ball.x = this.nudge.x0 + (this.nudge.x1 - this.nudge.x0) * k;
+      g.fillStyle = `rgb(${Math.min(255, 200 * L)},${Math.min(255, 160 * L)},${Math.min(255, 130 * L)})`;
+      if (k < 1) { g.beginPath(); g.ellipse(this.ball.x * W, this.ball.y * H - 18, 40, 30, 0, 0, 7); g.fill(); }
+      if (k >= 1 && now - this.nudge.t > 1100) this.nudge = null;
+    }
     // bola
-    let px = bx, py = by;
+    let px = this.ball.x * W, py = this.ball.y * H;
     if (this.shot) {
       const dt = (performance.now() - this.shot.t) / 1000;
       const pxs = this.shot.pxs;
@@ -104,4 +121,6 @@ export function fakeStream(deviceId) {
 if (FAKE && typeof window !== 'undefined') {
   window.fakeShot = (speed, vla) => { if (!shared) shared = new Scene(); shared.hit(speed, vla); };
   window.fakeScene = () => shared;
+  window.fakeHand = (sec = 1) => { if (!shared) shared = new Scene(); shared.handUntil = performance.now() + sec * 1000; };
+  window.fakeNudge = (dx = 0.03) => { if (!shared) shared = new Scene(); shared.nudge = { t: performance.now(), x0: shared.ball.x, x1: shared.ball.x + dx }; };
 }

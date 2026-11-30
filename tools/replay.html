@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>CARRY · Repetir golpes grabados</title>
+<style>
+  body { background: #0b0f0d; color: #e8efe9; font: 14px system-ui, sans-serif; margin: 16px; }
+  .shot { border: 1px solid #253; border-radius: 10px; padding: 10px; margin: 12px 0; }
+  .strip { display: flex; gap: 4px; overflow-x: auto; }
+  canvas { background: #000; border-radius: 6px; }
+  .ok { color: #3ddc84; } .bad { color: #ff6b6b; } .muted { color: #8a9a90; }
+  pre { white-space: pre-wrap; font-size: 12px; }
+</style>
+</head>
+<body>
+<h2>Repetir golpes grabados (.carryrec)</h2>
+<p class="muted">Abre un archivo .carryrec (o pásalo con ?f=ruta). Cada golpe se vuelve a analizar con el detector actual.</p>
+<input type="file" id="file" accept=".carryrec">
+<div id="out"></div>
+<script type="module">
+import { ShotDetector, toLuma } from '../js/tracker.js';
+import { parseRec } from '../js/recorder.js';
+
+const out = document.getElementById('out');
+async function decode(blob) {
+  const bmp = await createImageBitmap(blob);
+  const c = new OffscreenCanvas(bmp.width, bmp.height);
+  const g = c.getContext('2d'); g.drawImage(bmp, 0, 0);
+  const img = g.getImageData(0, 0, bmp.width, bmp.height);
+  return { w: bmp.width, h: bmp.height, rgba: img, luma: toLuma(img.data, bmp.width, bmp.height) };
+}
+async function run(buf) {
+  const rec = await parseRec(buf);
+  out.innerHTML = `<p>${rec.shots.length} golpes · ${rec.ua || ''}</p>`;
+  const summary = [];
+  for (const s of rec.shots) {
+    const m = s.meta;
+    const frames = [];
+    for (let i = 0; i < s.blobs.length; i++) { const f = await decode(s.blobs[i]); f.t = m.frames[i].t; f.pres = m.frames[i].pres; f.isPost = m.frames[i].post; frames.push(f); }
+    const pre = frames.filter((f) => !f.isPost), post = frames.filter((f) => f.isPost);
+    const det = new ShotDetector({ targetDir: m.cfg.targetDir, hfov: m.cfg.hfov });
+    if (m.cfg.expR) det.cfg.expR = m.cfg.expR;
+    if (m.cfg.hitZoneN) det.cfg.hitZoneN = m.cfg.hitZoneN;
+    // estado "lista" con la bola guardada y reanálisis del impacto
+    det.ball = { ...m.ball }; det.state = 'ready';
+    for (const f of pre) { f.pres = det.presence(f, det.ball); }
+    det.pre = pre; det.post = post;
+    let res;
+    try { res = det.analyze(); } catch (e) { res = { ok: false, reason: 'error: ' + e.message }; }
+    const was = m.result.ok ? `${m.result.ballSpeed.toFixed(1)} m/s ${m.result.vla.toFixed(1)}°` : `descartado (${m.result.code}) ${m.result.reason}`;
+    const now = res && res.ok ? `${res.ballSpeed.toFixed(1)} m/s ${res.vla.toFixed(1)}° conf ${res.confidence.toFixed(2)} · ${res.detections.length} det.` : `descartado (${res?.code || '-'}) ${res?.reason || ''}`;
+    summary.push({ id: m.id, was, now });
+    const box = document.createElement('div'); box.className = 'shot';
+    box.innerHTML = `<b>${m.ts}</b> · ${m.cam} · ${m.fps.toFixed(0)} fps · ${m.w}×${m.h} · bola r ${m.ball.r?.toFixed(2)} px<br>
+      En el iPhone: <span class="${m.result.ok ? 'ok' : 'bad'}">${was}</span><br>
+      Ahora: <span class="${res?.ok ? 'ok' : 'bad'}">${now}</span>`;
+    const strip = document.createElement('div'); strip.className = 'strip';
+    const dets = (res && res.detections) || [];
+    frames.forEach((f, i) => {
+      // recorte alrededor de la bola y del vuelo
+      const cx = m.ball.x, cy = m.ball.y, R = Math.max(80, m.ball.r * 40);
+      const x0 = Math.max(0, Math.round(cx - R * 0.4)), y0 = Math.max(0, Math.round(cy - R)), x1 = Math.min(f.w, Math.round(cx + R * 1.6)), y1 = Math.min(f.h, Math.round(cy + R * 0.3));
+      const c = document.createElement('canvas'); const sc = 260 / (x1 - x0); c.width = 260; c.height = Math.round((y1 - y0) * sc);
+      const g = c.getContext('2d');
+      const tmp = new OffscreenCanvas(f.w, f.h); tmp.getContext('2d').putImageData(f.rgba, 0, 0);
+      g.drawImage(tmp, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+      g.strokeStyle = '#4aa3ff'; g.beginPath(); g.arc((cx - x0) * sc, (cy - y0) * sc, m.ball.r * sc + 3, 0, 7); g.stroke();
+      const pi = post.indexOf(f);
+      for (const d of dets) if (d.fi === pi) { g.strokeStyle = '#ff5a1f'; g.lineWidth = 2; g.beginPath(); g.arc((d.x - x0) * sc, (d.y - y0) * sc, 8, 0, 7); g.stroke(); }
+      g.fillStyle = f.isPost ? '#ff5a1f' : '#8a9a90'; g.font = '11px system-ui'; g.fillText(`${f.isPost ? 'post' : 'pre'} ${i} · ${(f.t * 1000).toFixed(0)} ms`, 4, 12);
+      strip.append(c);
+    });
+    box.append(strip);
+    out.append(box);
+  }
+  window.__replay = summary;
+}
+document.getElementById('file').onchange = async (e) => { const f = e.target.files[0]; if (f) run(await f.arrayBuffer()); };
+const q = new URLSearchParams(location.search).get('f');
+if (q) fetch(q).then((r) => r.arrayBuffer()).then(run).catch((e) => (out.textContent = 'Error: ' + e.message));
+</script>
+</body>
+</html>

@@ -12,7 +12,7 @@ import { FAKE, fakeStream, fakeEnumerate } from './fakecam.js';
 
 const BALL_R_MM = 21.335;
 // Lo que el detector aprende de la cámara durante la sesión (tiempo de exposición)
-export const LEARN = { exposure: 0 };
+export const LEARN = { exposure: 0, n: 0 };
 
 // Lentes del iPhone 17 Pro (FOV horizontal aprox. en 16:9 apaisado)
 export const LENSES = {
@@ -87,6 +87,12 @@ export class ShotDetector {
         // ligera adaptación a cambios de luz
       }
       const N = this.cfg.absentFrames;
+      if (this.absentCount >= N && this.armedFn && !this.armedFn()) {
+        // no está armado: alguien ha movido o tapado la bola → buscarla otra vez, sin leer nada
+        this.state = 'searching'; this.cand = null; this.stableCount = 0; this.absentCount = 0;
+        this.searchHint = { x: this.ball.x, y: this.ball.y };
+        return { state: 'searching', event: 'moved' };
+      }
       if (this.absentCount >= N) {
         // impacto: la bola ya no está desde el fotograma (actual − N + 1)
         this.state = 'tracking';
@@ -409,10 +415,11 @@ export class ShotDetector {
           if (ang > -0.2 && ang < 1.25) mask[k] = 1;
         }
       }
-      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null);
+      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null, sm);
       const list = [];
       for (const c of comps) {
         if (c.area < Math.PI * b.r * b.r * 0.22) continue;
+        if (c.chroma > 0.42) continue; // la bola es blanca: una mano, un guante de color o la hierba no
         if (c.minor < D * 0.45 || c.minor > D * 2.6) continue; // ancho de la estela ≈ diámetro
         if (c.major > D * 26) continue;
         const dx = (c.x - b.x) * dir, dy = b.y - c.y;
@@ -473,7 +480,7 @@ export class ShotDetector {
         // longitud de la estela (desenfoque): var = ℓ²/12 + D²/16 a lo largo del eje
         const varAx = (pick.major / 4) ** 2;
         const streak = Math.sqrt(Math.max(0, 12 * (varAx - (D * D) / 16)));
-        detections.push({ x: pick.x, y: pick.y, t: pick.t, minor: pick.minor, major: pick.major, angle: pick.angle, fi, streak });
+        detections.push({ x: pick.x, y: pick.y, t: pick.t, minor: pick.minor, major: pick.major, angle: pick.angle, fi, streak, mass: pick.mass, chroma: pick.chroma });
         prev2 = prev; prev = pick;
       }
     }
@@ -488,7 +495,14 @@ export class ShotDetector {
     }
     const tImpactLo = lastWithBall.t, tImpactHi = this.post[0].t;
     const fps = 1 / Math.max(1e-3, (this.post[this.post.length - 1].t - this.post[0].t) / (this.post.length - 1));
-    if (!detections.length) return { ok: false, reason: 'No se encontró la bola tras el impacto', ball: b, fps, refFrame: ref, frames: this.post };
+    const reject = (code, reason, voice) => ({ ok: false, rejected: true, code, reason, voice, ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections });
+    if (!detections.length) return reject('nofly', 'No vi salir la bola', 'No he visto salir la bola. Repite el golpe.');
+    // ¿bola o cabeza del palo? Una estela conserva la "masa de luz" de la bola quieta (≈ π r² · contraste)
+    // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.
+    const ballMass = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
+    for (const d of detections) d.massRatio = d.mass ? d.mass / ballMass : 1;
+    const heavy = detections.filter((d) => d.massRatio > 2.0).length;
+    if (heavy * 2 > detections.length) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
     let vx, vy, conf, t0;
     const pts = detections.map((d) => ({ t: d.t, x: (d.x - b.x) * dir, y: b.y - d.y }));
     let single = detections.length < 2;
@@ -516,15 +530,21 @@ export class ShotDetector {
       vx = Math.cos(ang) * sp; vy = Math.sin(ang) * sp;
       const plausible = t0 > tSafe - 0.004 && t0 < pts[0].t;
       conf = clamp(0.55 + 0.15 * detections.length - (plausible ? 0 : 0.3), 0.2, 0.97);
+      // recta coherente: ningún punto lejos de la recta posición-tiempo
+      if (pts.length >= 3) {
+        let worst = 0;
+        for (const q of pts) worst = Math.max(worst, Math.hypot(fx.icpt + fx.slope * q.t - q.x, fy.icpt + fy.slope * q.t - q.y));
+        if (worst > Math.max(D * 1.3, 4)) return reject('incoherent', 'Trayectoria incoherente (no es una bola en vuelo)', 'La trayectoria no cuadra. Repite el golpe.');
+      }
       if (!plausible && detections.length === 2) {
         // dos puntos incoherentes (probablemente el segundo es el palo): seguir con uno solo
         detections.length = 1; pts.length = 1; single = true;
       }
       // aprender el tiempo de exposición de la cámara (sirve cuando solo se ve la bola una vez)
       const st = detections.map((d) => d.streak).filter((x) => x > D * 0.6);
-      if (st.length && plausible) {
+      if (st.length && plausible && detections.length >= 2) {
         const e = st.reduce((a, x) => a + x, 0) / st.length / sp;
-        if (e > 1e-4 && e < 0.03) LEARN.exposure = LEARN.exposure ? LEARN.exposure * 0.6 + e * 0.4 : e;
+        if (e > 1e-4 && e < 0.03) { LEARN.exposure = LEARN.exposure ? LEARN.exposure * 0.6 + e * 0.4 : e; LEARN.n++; }
       }
     }
     if (single) {
@@ -550,16 +570,12 @@ export class ShotDetector {
       // 3) velocidad del palo × smash típico
       if (clubSpeedPx) cands2.push({ v: clubSpeedPx * 1.3, c: 0.45, how: 'smash' });
       const valid = cands2.filter((k) => k.v >= vMin * 0.92 && k.v <= vMin * 4);
-      if (valid.length) {
-        // media ponderada de las estimaciones que encajan
-        const sw = valid.reduce((a, k) => a + k.c, 0);
-        spd = valid.reduce((a, k) => a + k.v * k.c, 0) / sw;
-        conf = Math.min(0.8, Math.max(...valid.map((k) => k.c)) + 0.08 * (valid.length - 1));
+      const est = valid.find((k) => k.how === 'estela'), club = valid.find((k) => k.how === 'palo');
+      if (LEARN.n >= 3 && est && club && Math.abs(est.v - club.v) / Math.max(est.v, club.v) < 0.12) {
+        spd = (est.v + club.v) / 2;
+        conf = 0.62;
       } else {
-        // sin más información: impacto a mitad del intervalo (lectura dudosa)
-        t0 = (tImpactLo + tImpactHi) / 2;
-        spd = Math.min(dist / Math.max(p.t - t0, 1e-3), vMin * 2);
-        conf = 0.3;
+        return reject('single', 'Solo vi la bola en un fotograma', 'Solo vi la bola un instante. Repite el golpe. Con más luz irá mejor.');
       }
       spd = Math.max(spd, vMin);
       vx = Math.cos(ang) * spd; vy = Math.sin(ang) * spd;
@@ -570,6 +586,8 @@ export class ShotDetector {
     }
     let ballSpeed = (speedPx * mmPerPx) / 1000;
     const vla = Math.atan2(vy, vx) * 57.2958;
+    // físicamente imposible para un golpe de hierro/madera sin driver: no se acepta
+    if (ballSpeed < 9 || ballSpeed > 80 || vla < -3 || vla > 58) return reject('range', `Lectura imposible (${ballSpeed.toFixed(0)} m/s, ${vla.toFixed(0)}°)`, 'Esa lectura es imposible. La descarto. Repite el golpe.');
     let hla = 0;
     if (this.cfg.estimateHLA && detections.length >= 2) {
       const fpx = (w / 2) / Math.tan((this.cfg.hfov * Math.PI) / 360);
@@ -582,7 +600,8 @@ export class ShotDetector {
     }
     // con pocos fotogramas por segundo la lectura es menos fiable
     if (fps < 40) conf = Math.max(0.15, conf - 0.25);
-    return { ok: true, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, refFrame: ref, frames: this.post };
+    if (conf < 0.5) return reject('lowconf', 'Lectura dudosa: descartada', 'Lectura dudosa. La descarto. Repite el golpe.');
+    return { ok: true, pre: this.pre, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, refFrame: ref, frames: this.post };
   }
 }
 
@@ -620,7 +639,7 @@ function box3(src, W, H) {
 }
 
 // Componentes conexas con momentos (orientación), brillo y croma (blancura)
-function blobs(mask, W, H, ox, oy, luma, lw, rgb) {
+function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum) {
   const lab = new Int32Array(W * H);
   const out = [];
   const stack = new Int32Array(W * H);
@@ -629,7 +648,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb) {
     if (!mask[i] || lab[i]) continue;
     label++;
     let sp = 0; stack[sp++] = i; lab[i] = label;
-    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0;
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0, sd = 0;
     let minx = 1e9, maxx = -1, miny = 1e9, maxy = -1;
     while (sp) {
       const c = stack[--sp];
@@ -638,6 +657,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb) {
       if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
       const gi = (y + oy) * lw + x + ox;
       sl += luma[gi];
+      if (dsum) sd += dsum[c];
       if (rgb && (n & 1)) { const j = gi * 4; const mx = Math.max(rgb[j], rgb[j + 1], rgb[j + 2]), mn = Math.min(rgb[j], rgb[j + 1], rgb[j + 2]); sc += (mx - mn) / Math.max(mx, 1); nc++; }
       if (n > 40000) break;
       if (x > 0 && mask[c - 1] && !lab[c - 1]) { lab[c - 1] = label; stack[sp++] = c - 1; }
@@ -651,7 +671,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb) {
     const tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
     const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     out.push({
-      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: nc ? sc / nc : 0,
+      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: nc ? sc / nc : 0, mass: sd,
       minx: minx + ox, maxx: maxx + ox, miny: miny + oy, maxy: maxy + oy,
       major: Math.sqrt(Math.max(tr / 2 + disc, 0)) * 4, minor: Math.sqrt(Math.max(tr / 2 - disc, 0)) * 4,
       angle: 0.5 * Math.atan2(2 * cxy, cxx - cyy),
@@ -1035,8 +1055,13 @@ export class LiveTracker {
     const res = this.detector.push(frame);
     res.fps = this.fpsMeas;
     res.w = w; res.h = h; res.scale = scale;
+    if (this.arm) this.arm.update(frame);
     this.onUpdate(res);
-    if (res.event === 'shot' || res.event === 'miss') this.onShot(res.shot, res);
+    if (res.event === 'shot' || res.event === 'miss') {
+      if (this.arm) this.arm.consume();
+      if (this.onRecord && res.shot && !res.shot.relocated) { try { this.onRecord(this, res.shot); } catch (e) { console.error(e); } }
+      this.onShot(res.shot, res);
+    }
   }
 
   // coordenadas de pantalla del vídeo → coordenadas de trabajo

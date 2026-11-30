@@ -12,13 +12,15 @@ import { CLUB_IDS, clubById } from './clubs.js';
 import { Rig, KIND_FOV, classify } from './rig.js';
 import { Preflight, chooseCameraWizard } from './preflight.js';
 import { ShotCoach } from './coach.js';
+import { ArmWatcher, drawArmZone } from './arm.js';
+import { Recorder } from './recorder.js';
 
 // Habla sin repetirse: un mensaje nuevo se dice cuando lleva un momento estable;
 // el mismo se repite cada pocos segundos si sigue sin arreglarse
 export class VoiceGate {
   constructor() { this.last = ''; this.lastT = 0; this.cand = ''; this.candT = 0; this.okSaid = false; }
   reset() { this.okSaid = false; this.last = ''; }
-  push(text, isOk) {
+  push(text, isOk, once) {
     if (!text) return;
     const now = performance.now();
     if (text !== this.cand) { this.cand = text; this.candT = now; return; }
@@ -26,8 +28,20 @@ export class VoiceGate {
     if (isSpeaking()) return; // no cortar una frase (p. ej. el resultado del golpe)
     if (isOk) { if (!this.okSaid && say(text, { interrupt: false })) { this.okSaid = true; this.last = text; this.lastT = now; } return; }
     this.okSaid = false;
+    if (once && text === this.last) return;
     if ((text !== this.last || now - this.lastT > 8000) && say(text, { interrupt: false })) { this.last = text; this.lastT = now; }
   }
+}
+
+// Habla de los eventos de armado (pitido + voz)
+export function armVoice(tracker, extraFn) {
+  if (!tracker?.arm) return () => {};
+  return tracker.arm.on((type) => {
+    if (type === 'armed') { beep(); const x = extraFn ? extraFn() : ''; say(`Armado${x ? '. ' + x : ''}. Golpea.`, { interrupt: true }); }
+    else if (type === 'noball' && tracker.arm.mode === 'hand') say('Primero coloca la bola en la zona.', { interrupt: true });
+    else if (type === 'timeout') say('Desarmado. Levanta la mano cuando estés listo.');
+    else if (type === 'lost') say('Bola movida. Vuelve a armar con la mano.');
+  });
 }
 
 // Arranca la cámara del montaje guardado (o pide elegir la mejor la primera vez)
@@ -71,6 +85,11 @@ export async function startRigTracker(video, opts = {}) {
   }
   // zona de golpeo dibujada: solo se busca la bola ahí (nada de zapatillas ni ramas)
   if (rig.hitZone) tracker.detector.cfg.hitZoneN = rig.hitZone;
+  // armado: no se lee ningún golpe hasta levantar la mano (o el modo elegido)
+  tracker.arm = new ArmWatcher(tracker);
+  tracker.detector.armedFn = () => tracker.arm.armed;
+  // grabar cada golpe (leído o descartado) para poder revisarlo
+  if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => { setTimeout(() => Recorder.save(T, m), 0); };
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
     const apply = () => {
@@ -196,6 +215,7 @@ export class LaunchMonitor {
       this.stopCamera();
       this.tracker = await startRigTracker(this.video, { estimateHLA: Settings.data.estimateHLA, onUpdate: (r) => this.onTrack(r), onShot: (shot, r) => this.onShot(shot, r) });
       this.camSettings = this.tracker.settings || {};
+      this.offArm = armVoice(this.tracker, () => clubById(this.club).name);
       this.setPill('search', 'Buscando bola…');
       this.startLevel();
       this.openPreflight();
@@ -214,7 +234,7 @@ export class LaunchMonitor {
       onChangeCamera: () => { this.pf.close(); chooseCameraWizard((r) => { if (r) this.startCamera(); }); },
     });
   }
-  stopCamera() { if (this.tracker) { this.tracker.dispose(); this.tracker = null; } }
+  stopCamera() { if (this.offArm) { this.offArm(); this.offArm = null; } if (this.tracker) { this.tracker.dispose(); this.tracker = null; } }
 
   startLevel() {
     const handler = (e) => {
@@ -267,8 +287,8 @@ export class LaunchMonitor {
       this.coach ||= new ShotCoach(this.tracker);
       this.gate ||= new VoiceGate();
       const ev = this.coach.evaluate();
-      this.setPill(ev.level === 'ok' ? 'ready' : ev.level === 'alert' ? '' : 'search', ev.level === 'ok' ? '¡Listo! Golpea' : ev.title.charAt(0) + ev.title.slice(1).toLowerCase());
-      if (!this.pf) this.gate.push(ev.voice, ev.level === 'ok');
+      this.setPill(ev.level === 'ok' ? 'ready' : ev.level === 'alert' ? '' : 'search', ev.level === 'ok' ? (ev.title === 'ARMADO · GOLPEA' ? 'Armado · golpea' : '¡Listo! Golpea') : ev.title.charAt(0) + ev.title.slice(1).toLowerCase());
+      if (!this.pf) this.gate.push(ev.voice, ev.level === 'ok', ev.once);
     }
     if (r.state === 'searching' || r.state === 'ready') { /* gestionado por el ayudante */ }
     else if (r.state === 'tracking') this.setPill('track', 'Impacto…');
@@ -302,6 +322,7 @@ export class LaunchMonitor {
       g.strokeStyle = 'rgba(61,220,132,0.55)'; g.lineWidth = 1.5; g.setLineDash([7, 5]);
       g.strokeRect(Math.min(a.x, z.x), Math.min(a.y, z.y), Math.abs(z.x - a.x), Math.abs(z.y - a.y)); g.setLineDash([]);
     }
+    drawArmZone(g, this.tracker, T, { fs: 13 });
     if (this.hintScreen && performance.now() - this.hintScreen.t < 1200) {
       g.strokeStyle = 'rgba(255,176,32,0.9)'; g.lineWidth = 2;
       g.beginPath(); g.arc(this.hintScreen.x, this.hintScreen.y, 30, 0, 7); g.stroke();
@@ -336,8 +357,10 @@ export class LaunchMonitor {
   onShot(m, r) {
     if (m && m.relocated) { if (this.tracker) this.tracker.detector.cooldownUntil = 0; return; }
     if (!m || !m.ok) {
-      this.setPill('search', m?.reason || 'No se pudo leer el golpe');
-      toast(m?.reason || 'Golpe no detectado: prueba con más luz o más cerca', 2600);
+      this.setPill('', m?.reason || 'No se pudo leer el golpe');
+      toast((m?.reason || 'Golpe no leído') + ' · no se ha guardado nada', 3200);
+      say(m?.voice || 'No lo he leído. Repite el golpe.', { interrupt: true });
+      if (this.gate) this.gate.reset();
       return;
     }
     this.registerMeasurement(m, 'camera');
@@ -588,11 +611,14 @@ export class CameraSource {
           this.lastRead = m;
           if (this.prompt.mode === 'wait' || this.pf) return;
           if (m && m.relocated) { this.tracker.detector.cooldownUntil = 0; return; } // la bola solo se ha movido de sitio
-          if (m && m.ok && (m.ballSpeed < 4 || (m.detections.length < 2 && m.ballSpeed < 12))) { toast('Movimiento descartado (no parece un golpe)', 1800); return; }
-          if (m && m.ok && m.ballSpeed > 0.4) this.onMeasure(m);
-          else { toast((m && m.reason) || 'Golpe no leído: vuelve a colocar la bola', 2200); say('No he leído el golpe'); }
+          if (m && m.ok) { this.onMeasure(m); return; }
+          // descartado: NO se juega ni cuenta golpe; se explica por qué
+          toast(`${(m && m.reason) || 'Golpe no leído'} · no cuenta, repite`, 3400);
+          say((m && m.voice) || 'No lo he leído. Repite el golpe.', { interrupt: true });
+          if (this.gate) this.gate.reset();
         },
       });
+      this.offArm = armVoice(this.tracker, () => (this.armInfo ? this.armInfo() : ''));
     } catch (e) {
       this.st.textContent = 'Sin cámara';
       this.setBig('SIN CÁMARA', LiveTracker.explain(e), '#ff4d4f');
@@ -622,9 +648,9 @@ export class CameraSource {
     this.coachEv = ev;
     const col = { ok: '#3ddc84', fix: '#ffb020', none: '#ffb020', alert: '#ff4d4f' }[ev.level];
     this.setBig(ev.title, ev.level === 'ok' ? p : `${ev.detail}${p ? ' · ' + p : ''}`, col);
-    if (ev.level === 'ok' && !this.okBeeped) { this.okBeeped = true; beep(); }
+    if (ev.level === 'ok' && !this.okBeeped) { this.okBeeped = true; if (!this.tracker.arm || this.tracker.arm.mode === 'off') beep(); }
     if (ev.level !== 'ok') this.okBeeped = false;
-    if (!this.pf) this.gate.push(ev.voice, ev.level === 'ok');
+    if (!this.pf) this.gate.push(ev.voice, ev.level === 'ok', ev.once);
   }
   onUpdate(r) {
     const t = { searching: '● Buscando bola', ready: '● Lista', tracking: '● Impacto', cooldown: '● Leyendo…' }[r.state] || r.state;
@@ -647,6 +673,7 @@ export class CameraSource {
     const vw0 = this.tracker.canvas.width, vh0 = this.tracker.canvas.height;
     const sc0 = Math.max(c.width / vw0, c.height / vh0);
     const ox0 = (c.width - vw0 * sc0) / 2, oy0 = (c.height - vh0 * sc0) / 2;
+    drawArmZone(g, this.tracker, (x, y) => ({ x: this.tracker.facing === 'user' ? c.width - (ox0 + x * sc0) : ox0 + x * sc0, y: oy0 + y * sc0 }), { fs: 18, lw: 3 });
     if (hz) {
       let ax = ox0 + hz.x0 * vw0 * sc0, bx = ox0 + hz.x1 * vw0 * sc0;
       if (this.tracker.facing === 'user') { const t = c.width - bx; bx = c.width - ax; ax = t; }

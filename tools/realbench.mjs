@@ -122,6 +122,16 @@ export function renderFrame(scene, st, t) {
   }
   // bola
   if (st.ball) drawBall(buf, st.ball.x, st.ball.y, b.r, light, st.ball.bx || 0, st.ball.by || 0);
+  // mano (color piel) moviendo la bola
+  if (st.hand) {
+    const R = b.r * 3;
+    for (let y = -R; y <= R * 0.8; y++) for (let x = -R * 1.3; x <= R * 1.3; x++) {
+      if ((x / (R * 1.3)) ** 2 + (y / R) ** 2 > 1) continue;
+      const X = Math.round(st.hand.x + x), Y = Math.round(st.hand.y + y);
+      if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+      const i = (Y * W + X) * 3; buf[i] = 205 * light; buf[i + 1] = 160 * light; buf[i + 2] = 130 * light;
+    }
+  }
   // exposición automática + ruido
   const ae = 1 + (r() - 0.5) * 0.04;
   const rgba = new Uint8ClampedArray(W * H * 4);
@@ -148,7 +158,12 @@ export function simulateShot(seed, cond, speed, vla, opts = {}) {
     const t = i * dt;
     let st = { ball: { x: b.x, y: b.y }, club: null };
     if (t > tImp - 0.05 && t < tImp) st.club = { x: b.x - (tImp - t) * pxs * 0.7 - 10, y: b.y + 4, blur: pxs * 0.7 * cond.exposure };
-    if (t >= tImp) {
+    if (opts.nudge && t >= tImp) {
+      // mano que arrastra la bola despacio (no es un golpe): opts.nudge m/s, en cualquier dirección
+      const s = Math.min((t - tImp) * (opts.nudge * 1000) / mmPerPx, b.r * 14);
+      const ang = opts.nudgeAng || 0;
+      st = { ball: { x: b.x + Math.cos(ang) * s, y: b.y - Math.sin(ang) * s }, club: null, hand: { x: b.x + Math.cos(ang) * s, y: b.y - Math.sin(ang) * s - b.r * 2.2 } };
+    } else if (t >= tImp) {
       const s = (t - tImp) * pxs;
       const blur = pxs * cond.exposure;
       st.ball = { x: b.x + Math.cos(a) * s, y: b.y - Math.sin(a) * s, bx: Math.cos(a) * blur, by: -Math.sin(a) * blur };
@@ -175,6 +190,19 @@ if (process.argv[1] && process.argv[1].endsWith('realbench.mjs')) {
     lejos: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 5, traps: !!process.env.TRAPS },
   };
   const shots = [[28, 30], [36, 24], [44, 20], [52, 16], [60, 13]];
+  if (process.env.NUDGE) {
+    // mover la bola con la mano (armado): NUNCA debe salir un golpe leído
+    let bad = 0, n = 0;
+    for (const [name, c] of Object.entries(CONDS)) for (const [sp, ang] of [[0.3, 0], [0.8, 0.4], [1.5, 0], [2.5, 0.9], [1.0, -0.3]]) {
+      const res = simulateShot(300 + n * 13, c, 40, 20, { nudge: sp, nudgeAng: ang, zone: process.env.ZONE === '1' });
+      n++;
+      const s2 = res.shot;
+      if (s2 && s2.ok) { bad++; console.log(`  ✗ ${name} mano ${sp} m/s → golpe INVENTADO ${s2.ballSpeed.toFixed(1)} m/s ${s2.vla.toFixed(0)}°`); }
+      else console.log(`  ✓ ${name} mano ${sp} m/s → ${s2 ? (s2.relocated ? 'recolocada' : 'descartado: ' + s2.reason) : 'sin evento'}`);
+    }
+    console.log(`golpes inventados: ${bad}/${n}`);
+    process.exit(0);
+  }
   for (const [name, c] of Object.entries(CONDS)) {
     let lock = 0, ok = 0, errS = [], errA = [], n = 0, fails = {};
     for (let k = 0; k < shots.length; k++) {

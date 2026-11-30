@@ -29,7 +29,9 @@ const DEFAULTS = {
   camMode: 'auto', // auto | chase | tv
   shotSource: 'camera', // camera (bola real) | swing | manual
   simLens: 'front', // cámara para jugar: front (ves la pantalla) | ultra (trasera 0,5×)
-  autoClub: true, // deducir el palo por el ángulo de salida
+  autoClub: false, // deducir el palo por el ángulo de salida (experimental). Por defecto: el caddie elige por distancia
+  armMode: 'hand', // hand (levantar la mano) | auto | off
+  recordShots: true, // guardar los fotogramas de cada golpe para revisarlos
   puttMode: 'auto', // auto (putts realistas + dada) | gimme (siempre 1 putt) | screen | camera
   dirMode: 'straight', // straight | camera (dirección estimada, experimental)
   mulligans: true,
@@ -38,8 +40,11 @@ const DEFAULTS = {
   flyover: true,
 };
 
+const _loaded = { ...DEFAULTS, ...Store.get('settings', {}) };
+// v2: el palo automático por ángulo fallaba (todo "híbrido"): ahora lo elige el caddie por distancia
+if ((_loaded.sv || 1) < 2) { _loaded.autoClub = false; _loaded.sv = 2; }
 export const Settings = {
-  data: { ...DEFAULTS, ...Store.get('settings', {}) },
+  data: _loaded,
   save() { Store.set('settings', this.data); Units.setFrom(this.data); this._clubs = null; this._gap = null; },
   set(k, v) { this.data[k] = v; this.save(); },
   get clubs() {

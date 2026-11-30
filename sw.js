@@ -1,9 +1,9 @@
 // CARRY · service worker: funciona sin conexión tras la primera carga
-const CACHE = 'carry-v13';
+const CACHE = 'carry-v14';
 const CORE = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/util.js', './js/physics.js', './js/clubs.js', './js/course.js', './js/render3d.js',
-  './js/tracker.js', './js/lm.js', './js/play.js', './js/ui.js', './js/state.js', './js/audio.js', './js/charts.js', './js/shotcalc.js', './js/rig.js', './js/preflight.js', './js/fakecam.js', './js/coach.js', './js/golfer.js', './js/guide.js', './js/diag.js',
+  './js/tracker.js', './js/lm.js', './js/play.js', './js/ui.js', './js/state.js', './js/audio.js', './js/charts.js', './js/shotcalc.js', './js/rig.js', './js/preflight.js', './js/fakecam.js', './js/coach.js', './js/golfer.js', './js/guide.js', './js/diag.js', './js/arm.js', './js/recorder.js',
   './icons/icon-1024.png', './icons/icon-180.png', './icons/icon-512.png',
 ];
 const CDN = 'https://cdn.jsdelivr.net/npm/three@0.170.0/';

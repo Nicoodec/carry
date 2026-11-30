@@ -47,6 +47,7 @@ export class PlayMode {
     this.bindAimGesture();
     if (this.source === 'camera') {
       this.cam = new CameraSource(r, (m) => this.onCameraMeasure(m));
+      this.cam.armInfo = () => this.armSpeech();
       this.cam.start().then(() => this.cam.openCalib(true));
     }
     if (this.isRange) {
@@ -730,6 +731,14 @@ export class PlayMode {
     const ball = puttImpact(speed, 0, { skill: Settings.data.skill });
     this.executeShot(ball, 'swing');
   }
+  // Lo que dice la voz al armar: el palo (elegido por el caddie según la distancia) y la distancia
+  armSpeech() {
+    if (this.isPutting && this.isPutting()) return '';
+    const c = Settings.clubs.find((x) => x.id === this.club);
+    let d = '';
+    try { const pin = this.pinPos(); const b = this.cur.ball; d = `${Math.round(+Units.d(Math.hypot(b[0] - pin.x, b[2] - pin.z), 0))} ${Units.dist === 'yd' ? 'yardas' : 'metros'}`; } catch {}
+    return [c?.name, d && !this.isRange ? 'a ' + d : ''].filter(Boolean).join(', ');
+  }
   // Deduce el palo con el que se ha golpeado a partir del ángulo de salida y la velocidad
   guessClub(m) {
     if (this.isPutting()) return 'PT';
@@ -749,7 +758,6 @@ export class PlayMode {
   }
   onCameraMeasure(m) {
     if (this.busy) return;
-    if (m.confidence != null && m.confidence < 0.45) { toast('Lectura dudosa: más luz y la bola en el primer tercio de la imagen', 3200); say('Lectura dudosa.'); }
     if (this.isPutting() && Settings.data.puttMode === 'screen') { toast('Putt en pantalla: usa el pad de la derecha', 2000); return; }
     const guessed = this.guessClub(m);
     if (guessed !== this.club) { this.club = guessed; this.updateClubLabel(); }
@@ -1133,7 +1141,7 @@ export class PlayMode {
           h('button', { class: 'row', style: 'width:100%;text-align:left', onclick: () => {
             close();
             this.source = k; Settings.set('shotSource', k);
-            if (k === 'camera' && !this.cam) { this.cam = new CameraSource(this.root, (m) => this.onCameraMeasure(m)); this.cam.start().then(() => this.cam.openCalib(true)); }
+            if (k === 'camera' && !this.cam) { this.cam = new CameraSource(this.root, (m) => this.onCameraMeasure(m)); this.cam.armInfo = () => this.armSpeech(); this.cam.start().then(() => this.cam.openCalib(true)); }
             if (k !== 'camera' && this.cam) { this.cam.stop(); this.cam = null; }
             if (this.manualBtn && k !== 'manual') { this.manualBtn.remove(); this.manualBtn = null; }
             this.updateInputMode();

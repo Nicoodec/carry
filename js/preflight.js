@@ -10,6 +10,7 @@ import { say, unlockAudio } from './audio.js';
 import { seg } from './ui.js';
 import { sceneThumb, thumbToB64 } from './coach.js';
 import { LiveTracker } from './tracker.js';
+import { drawArmZone } from './arm.js';
 
 const BALL_R_MM = 21.335;
 const ICON = { ok: '✓', warn: '!', bad: '✕', wait: '…' };
@@ -49,7 +50,8 @@ export class Preflight {
         h('div', {}, h('h2', {}, this.title), h('div', { class: 'small muted' }, (rig?.label || this.tracker?.camLabel || 'Cámara') + (rig?.fps ? ` · ${rig.fps} fps medidos` : ''))),
         h('div', { class: 'flex' },
           this.onChangeCamera ? h('button', { class: 'btn small', onclick: () => this.onChangeCamera() }, 'Elegir cámara') : null,
-          this.zoneBtn = h('button', { class: 'btn small', onclick: () => this.setDrawMode(!this.drawMode) }, 'Zona de golpeo'),
+          this.zoneBtn = h('button', { class: 'btn small', onclick: () => this.setDrawMode(this.drawMode === 'hit' ? false : 'hit') }, 'Zona de golpeo'),
+          this.handBtn = h('button', { class: 'btn small', onclick: () => this.setDrawMode(this.drawMode === 'hand' ? false : 'hand') }, 'Zona de la mano'),
           h('button', { class: 'btn small', onclick: () => { this.tracker.detector.reset(); say('Buscando la bola'); } }, 'Buscar bola'),
           h('button', { class: 'btn small', onclick: () => this.showLog() }, 'Registro'),
         )),
@@ -87,19 +89,43 @@ export class Preflight {
       if (!this.drag) return;
       const { a, b } = this.drag; this.drag = null;
       if (e.type === 'pointercancel') return;
-      this.saveZone(a, b);
+      if (this.drawMode === 'hand') this.saveHandZone(a, b); else this.saveZone(a, b);
     };
     this.cv.addEventListener('pointerup', end);
     this.cv.addEventListener('pointercancel', end);
     // sin zona guardada: lo primero es dibujarla
-    this.setDrawMode(!Rig.get()?.hitZone, true);
+    this.setDrawMode(Rig.get()?.hitZone ? false : 'hit', true);
+    // prueba de la mano: se marca en verde cuando la detecta
+    this.handSeen = false;
+    if (this.tracker?.arm) this.offHand = this.tracker.arm.on((t) => { if (t === 'hand' && !this.handSeen) { this.handSeen = true; say('Mano detectada. Así se arma cada golpe.', { interrupt: true }); this.lastSpeakT = performance.now(); } });
     document.body.append(this.el);
     v.play().catch(() => {});
   }
-  setDrawMode(on, silent) {
-    this.drawMode = on;
-    if (this.zoneBtn) { this.zoneBtn.classList.toggle('primary', on); this.zoneBtn.textContent = on ? 'Dibujando zona…' : Rig.get()?.hitZone ? 'Zona ✓ · cambiar' : 'Zona de golpeo'; }
-    if (on && !silent) say('Arrastra el dedo sobre la imagen para marcar la zona del suelo donde pondrás la bola.');
+  setDrawMode(mode, silent) {
+    this.drawMode = mode || false;
+    const rig = Rig.get();
+    if (this.zoneBtn) { this.zoneBtn.classList.toggle('primary', mode === 'hit'); this.zoneBtn.textContent = mode === 'hit' ? 'Dibujando zona…' : rig?.hitZone ? 'Zona ✓ · cambiar' : 'Zona de golpeo'; }
+    if (this.handBtn) { this.handBtn.classList.toggle('primary', mode === 'hand'); this.handBtn.textContent = mode === 'hand' ? 'Dibujando mano…' : rig?.armZone ? 'Mano ✓ · cambiar' : 'Zona de la mano'; }
+    if (mode === 'hit' && !silent) say('Arrastra el dedo sobre la imagen para marcar la zona del suelo donde pondrás la bola.');
+    if (mode === 'hand' && !silent) say('Arrastra el dedo para marcar dónde levantarás la mano para armar cada golpe.');
+  }
+  // recuadro de la mano (armado). Un toque sin arrastrar: vuelve al recuadro automático
+  saveHandZone(a, b) {
+    let x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    if (x1 - x0 < 0.03 && y1 - y0 < 0.03) {
+      Rig.save({ armZone: null });
+      say('Recuadro de la mano automático.', { interrupt: true });
+    } else {
+      const minW = 0.07, minH = 0.09, maxW = 0.4, maxH = 0.45;
+      const fit = (lo, hi, mn, mx) => { let c = (lo + hi) / 2, s2 = Math.min(mx, Math.max(mn, hi - lo)); return [clamp(c - s2 / 2, 0, 1), clamp(c + s2 / 2, 0, 1)]; };
+      [x0, x1] = fit(x0, x1, minW, maxW); [y0, y1] = fit(y0, y1, minH, maxH);
+      Rig.save({ armZone: { x0, x1, y0, y1 } });
+      say('Recuadro de la mano guardado. Levanta la mano ahí para probarlo.', { interrupt: true });
+    }
+    if (this.tracker?.arm) this.tracker.arm.reset();
+    this.handSeen = false;
+    this.setDrawMode(false, true);
+    this.lastSpeakT = performance.now(); this.lastSpoken = 'hand';
   }
   // a, b: esquinas normalizadas (0–1). Un toque sin arrastrar crea una zona estándar alrededor
   saveZone(a, b) {
@@ -173,7 +199,7 @@ export class Preflight {
     }
     // 1b. zona de golpeo
     const hz = rig.hitZone;
-    if (this.drawMode) add('zone', 'wait', 'Zona de golpeo', 'Arrastra el dedo sobre la imagen: un rectángulo en el suelo donde pondrás la bola (sin zapatillas dentro)', null);
+    if (this.drawMode === 'hit') add('zone', 'wait', 'Zona de golpeo', 'Arrastra el dedo sobre la imagen: un rectángulo en el suelo donde pondrás la bola (sin zapatillas dentro)', null);
     else if (!hz) add('zone', 'bad', 'Zona de golpeo', 'Pulsa “Zona de golpeo” y márcala en la imagen', 'Marca en la pantalla la zona donde pondrás la bola.');
     else add('zone', 'ok', 'Zona de golpeo', 'Solo busco la bola dentro del rectángulo verde');
     // 2. luz
@@ -224,6 +250,13 @@ export class Preflight {
       else if (c >= 25) add('contrast', 'warn', 'Contraste', 'Poco contraste: un fondo más oscuro ayuda', 'Hay poco contraste. Pon algo oscuro detrás de la bola.');
       else add('contrast', 'bad', 'Contraste', 'La bola no destaca del fondo', 'La bola no destaca del fondo.');
     }
+    // 7b. armado con la mano
+    const A = T.arm;
+    if (A && A.mode === 'hand') {
+      if (this.drawMode === 'hand') add('hand', 'wait', 'Mano', 'Arrastra el dedo donde levantarás la mano (arriba de la cabeza o a un lado, lejos de la bola)', null);
+      else if (this.handSeen) add('hand', 'ok', 'Mano', 'Detectada: cada golpe se arma levantando la mano en el recuadro azul');
+      else add('hand', 'warn', 'Mano', 'Prueba: levanta la mano dentro del recuadro azul. Si no lo ves, pulsa “Zona de la mano” y márcalo', 'Ahora levanta la mano dentro del recuadro azul para probar el armado.');
+    } else if (A && A.mode === 'auto') add('hand', 'ok', 'Armado', 'Automático: se arma con la bola quieta un segundo');
     // 8. estabilidad
     if (st.motion > 9) add('still', 'warn', 'Estabilidad', 'Algo se mueve mucho en la imagen (¿trípode suelto?)', 'Algo se mueve en la imagen. Revisa el trípode.');
     else add('still', 'ok', 'Estabilidad', 'Imagen estable');
@@ -290,13 +323,14 @@ export class Preflight {
     // zona de golpeo (dibujada) o, si no hay, la zona ideal orientativa
     const right = Settings.data.targetDir === 'right';
     const rigZ = Rig.get();
-    const hz = this.drag ? { x0: Math.min(this.drag.a.x, this.drag.b.x), x1: Math.max(this.drag.a.x, this.drag.b.x), y0: Math.min(this.drag.a.y, this.drag.b.y), y1: Math.max(this.drag.a.y, this.drag.b.y) } : rigZ?.hitZone;
+    const hz = this.drag && this.drawMode === 'hit' ? { x0: Math.min(this.drag.a.x, this.drag.b.x), x1: Math.max(this.drag.a.x, this.drag.b.x), y0: Math.min(this.drag.a.y, this.drag.b.y), y1: Math.max(this.drag.a.y, this.drag.b.y) } : rigZ?.hitZone;
     if (hz) {
       // oscurecer fuera de la zona: ahí no se busca la bola
       g.fillStyle = 'rgba(0,0,0,0.38)';
       g.fillRect(0, 0, W, hz.y0 * H); g.fillRect(0, hz.y1 * H, W, H - hz.y1 * H);
       g.fillRect(0, hz.y0 * H, hz.x0 * W, (hz.y1 - hz.y0) * H); g.fillRect(hz.x1 * W, hz.y0 * H, W - hz.x1 * W, (hz.y1 - hz.y0) * H);
-      g.strokeStyle = this.drag ? '#ffb020' : '#3ddc84'; g.lineWidth = 3; g.setLineDash(this.drag ? [10, 6] : []);
+      const dragHit = this.drag && this.drawMode === 'hit';
+      g.strokeStyle = dragHit ? '#ffb020' : '#3ddc84'; g.lineWidth = 3; g.setLineDash(dragHit ? [10, 6] : []);
       g.strokeRect(hz.x0 * W, hz.y0 * H, (hz.x1 - hz.x0) * W, (hz.y1 - hz.y0) * H); g.setLineDash([]);
       if (!this.mirror) { g.fillStyle = '#3ddc84'; g.font = `700 ${Math.round(13 * dpr)}px system-ui`; g.fillText('ZONA DE GOLPEO', hz.x0 * W + 4 * dpr, hz.y0 * H - 6 * dpr); }
     } else {
@@ -305,11 +339,16 @@ export class Preflight {
       g.strokeRect(zx0, H * 0.45, zx1 - zx0, H * 0.45);
       g.setLineDash([]);
     }
+    if (this.drawMode === 'hand' && this.drag) {
+      const q = this.drag;
+      g.strokeStyle = '#4aa3ff'; g.lineWidth = 3; g.setLineDash([10, 6]);
+      g.strokeRect(Math.min(q.a.x, q.b.x) * W, Math.min(q.a.y, q.b.y) * H, Math.abs(q.b.x - q.a.x) * W, Math.abs(q.b.y - q.a.y) * H); g.setLineDash([]);
+    } else drawArmZone(g, T, (x, y) => ({ x: x * k, y: y * k }), { fs: Math.round(14 * dpr), lw: 3, mirror: this.mirror });
     if (this.drawMode && !this.drag) {
       g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(0, H * 0.04, W, 34 * dpr);
       g.save(); if (this.mirror) { g.translate(W, 0); g.scale(-1, 1); }
       g.fillStyle = '#fff'; g.font = `700 ${Math.round(15 * dpr)}px system-ui`; g.textAlign = 'center';
-      g.fillText('Arrastra el dedo para marcar la zona de golpeo', W / 2, H * 0.04 + 22 * dpr); g.restore();
+      g.fillText(this.drawMode === 'hand' ? 'Arrastra el dedo donde levantarás la mano' : 'Arrastra el dedo para marcar la zona de golpeo', W / 2, H * 0.04 + 22 * dpr); g.restore();
     }
     // zona guardada del montaje
     const rig = rigZ;
@@ -357,6 +396,7 @@ export class Preflight {
     this.restoreVideo();
     clearInterval(this.timer);
     window.removeEventListener('devicemotion', this._motion);
+    if (this.offHand) this.offHand();
     // guardar la zona de la bola: el trípode siempre está en el mismo sitio
     const T = this.tracker, b = T.detector.ball || T.detector.cand;
     if (b && T.canvas.width) Rig.save({ ballZone: { x: b.x / T.canvas.width, y: b.y / T.canvas.height, r: b.r / T.canvas.width }, targetDir: Settings.data.targetDir, bgRef: thumbToB64(sceneThumb(T.canvas)) });
@@ -400,7 +440,7 @@ export async function chooseCameraWizard(onChosen) {
     say(`La mejor es la ${KIND_LABEL[res[0].kind] || 'cámara'}, a ${res[0].fps} fotogramas por segundo.`);
   };
   const choose = (r) => {
-    Rig.save({ deviceId: r.deviceId, rawLabel: r.label, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment', ballZone: null, bgRef: null, hitZone: null });
+    Rig.save({ deviceId: r.deviceId, rawLabel: r.label, label: KIND_LABEL[r.kind] || r.label, kind: r.kind, fps: r.fps, width: r.width, height: r.height, facing: r.kind === 'front' ? 'user' : 'environment', ballZone: null, bgRef: null, hitZone: null, armZone: null });
     Settings.set('simLens', r.kind === 'front' ? 'front' : 'ultra');
     box.remove();
     onChosen && onChosen(r);

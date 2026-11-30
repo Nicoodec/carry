@@ -66,7 +66,18 @@ export class ShotCoach {
   }
 
   // Devuelve { level: 'ok'|'fix'|'none'|'alert', title, detail, voice, arrow }
+  // Estado antes del golpe, con el ARMADO: hasta levantar la mano no se lee nada
   evaluate() {
+    const ev = this.evaluateBase();
+    if (ev.level !== 'ok') return ev;
+    const A = this.tracker.arm;
+    if (!A || A.mode === 'off') return ev;
+    if (A.armed) return { level: 'ok', title: 'ARMADO · GOLPEA', detail: 'Leyendo el próximo golpe', voice: null };
+    if (A.mode === 'auto') return { level: 'none', title: 'QUIETO…', detail: 'Armando con la bola quieta' };
+    return { level: 'none', title: 'LEVANTA LA MANO ✋', detail: 'En el recuadro azul para armar el golpe', voice: 'Levanta la mano para armar.', once: true, hand: true };
+  }
+
+  evaluateBase() {
     const T = this.tracker, d = T.detector;
     const rig = Rig.get() || {};
     const zone = rig.ballZone;
@@ -96,7 +107,8 @@ export class ShotCoach {
     // 3. Bola
     if (!b && rig.hitZone) return { level: 'none', title: 'COLOCA LA BOLA', detail: 'Dentro de la zona verde', voice: 'Coloca la bola dentro de la zona.' };
     if (!b) return { level: 'none', title: 'COLOCA LA BOLA', detail: zone ? 'En su marca, como en la preparación' : 'Delante de la cámara', voice: zone ? 'Coloca la bola en su marca.' : 'Coloca la bola.' };
-    if (!zone) return d.state === 'ready' ? { level: 'ok', title: 'LISTO · GOLPEA', detail: '', voice: 'Lista. Golpea.' } : { level: 'none', title: 'FIJANDO BOLA…', detail: '' };
+    // con zona de golpeo dibujada, la bola dentro de la zona ya está bien colocada
+    if (!zone || rig.hitZone) return d.state === 'ready' ? { level: 'ok', title: 'LISTO · GOLPEA', detail: '', voice: 'Lista. Golpea.' } : { level: 'none', title: 'FIJANDO BOLA…', detail: '' };
     // 4. Distancia a la marca, en centímetros reales
     const r0 = zone.r * w;
     const mmPerPx = BALL_R_MM / Math.max(b.r, 1);

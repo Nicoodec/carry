@@ -8,6 +8,8 @@ import { LiveTracker, LEARN } from './tracker.js';
 import { startRigTracker } from './lm.js';
 import { chooseCameraWizard } from './preflight.js';
 import { Settings } from './state.js';
+import { Recorder } from './recorder.js';
+import { drawArmZone } from './arm.js';
 
 export function renderDiag(el, nav) {
   el.innerHTML = '';
@@ -15,6 +17,14 @@ export function renderDiag(el, nav) {
   const ov = h('canvas', { class: 'pf-cam pf-overlay' });
   const info = h('pre', { class: 'diag-pre' }, 'Abriendo cámara…');
   let tracker = null, timer = null, closed = false, lastRead = null;
+  const recBtn = h('button', { class: 'btn primary', onclick: async () => {
+    recBtn.disabled = true; recBtn.textContent = 'Preparando…';
+    const r = await Recorder.share();
+    if (r === 'empty') toast('Aún no hay golpes grabados');
+    updRec();
+  } }, 'Enviar golpes grabados');
+  const updRec = async () => { const n = await Recorder.count(); recBtn.disabled = !n; recBtn.textContent = `Enviar golpes grabados (${n})`; };
+  updRec();
   const ctl = { unmount() { closed = true; clearInterval(timer); if (tracker) tracker.dispose(); el.innerHTML = ''; } };
   el.append(h('div', { class: 'scroll' },
     h('div', { class: 'topbar' }, h('button', { class: 'btn icon', onclick: () => nav('settings') }, icon('back')), h('h2', {}, 'Diagnóstico de cámara')),
@@ -25,6 +35,12 @@ export function renderDiag(el, nav) {
       h('button', { class: 'btn', onclick: () => { if (tracker) tracker.detector.reset(); } }, 'Buscar bola'),
       h('button', { class: 'btn', onclick: () => { ctl.unmount(); chooseCameraWizard(() => nav('diag')); } }, 'Elegir cámara'),
       h('button', { class: 'btn', onclick: () => tracker && tracker.recover() }, 'Reiniciar cámara'),
+    ),
+    h('div', { class: 'section' }, 'Golpes grabados'),
+    h('p', { class: 'small muted' }, 'La app guarda los fotogramas de tus últimos 30 golpes (leídos o descartados). Envíalos (AirDrop, correo, WhatsApp o Archivos) y pásame el archivo .carryrec: así afino la lectura con tus golpes reales.'),
+    h('div', { class: 'flex', style: 'flex-wrap:wrap' },
+      recBtn,
+      h('button', { class: 'btn', onclick: async () => { await Recorder.clear(); updRec(); toast('Grabaciones borradas'); } }, 'Borrar grabaciones'),
     ),
     info,
   ));
@@ -43,8 +59,9 @@ export function renderDiag(el, nav) {
       `Imagen: luz media ${T?.stats ? T.stats.meanLuma.toFixed(0) : '-'} · movimiento ${T?.stats ? T.stats.motion.toFixed(1) : '-'} · ruido ${d?.lastNoise ? d.lastNoise.toFixed(1) : '-'} · resolución de trabajo ${T?.canvas.width}x${T?.canvas.height}`,
       `Detector: ${d?.state || '-'} · estable ${d?.stableCount ?? '-'} · radio esperado ${d?.cfg.expR ? d.cfg.expR.toFixed(1) : '-'} · mano ${Settings.data.targetDir} · zona de golpeo ${d?.cfg.hitZoneN ? 'sí' : 'NO'}`,
       `Bola: ${b ? `x ${b.x.toFixed(0)} y ${b.y.toFixed(0)} r ${b.r.toFixed(2)} px · contraste ${b.contrast?.toFixed(0)} · fondo ${b.bg ?? '-'} · pico ${b.peak ?? '-'}` : 'no detectada'}`,
-      `Exposición aprendida: ${LEARN.exposure ? '1/' + Math.round(1 / LEARN.exposure) + ' s' : '-'}`,
-      `Última lectura: ${lastRead ? (lastRead.ok ? `${lastRead.ballSpeed.toFixed(1)} m/s · ${lastRead.vla.toFixed(1)}° · ${lastRead.detections.length} detecciones · conf ${lastRead.confidence.toFixed(2)}` : lastRead.reason || (lastRead.relocated ? 'recolocada' : '?')) : '-'}`,
+      `Exposición aprendida: ${LEARN.exposure ? '1/' + Math.round(1 / LEARN.exposure) + ' s' : '-'} (${LEARN.n || 0} golpes)`,
+      `Armado: modo ${T?.arm?.mode || '-'} · ${T?.arm?.armed ? 'ARMADO' : 'sin armar'} · mano ${T?.arm?.handUp ? 'ARRIBA' : 'abajo'} · cambio en el recuadro ${T?.arm ? Math.round(T.arm.frac * 100) + ' %' : '-'}`,
+      `Última lectura: ${lastRead ? (lastRead.ok ? `${lastRead.ballSpeed.toFixed(1)} m/s · ${lastRead.vla.toFixed(1)}° · ${lastRead.detections.length} detecciones · conf ${lastRead.confidence.toFixed(2)}` : `DESCARTADA (${lastRead.code || '-'}): ` + (lastRead.reason || (lastRead.relocated ? 'recolocada' : '?'))) : '-'}`,
       `Error: ${T?.lastError || '-'}`,
       'Registro:',
       ...(LiveTracker.LOG || []).slice(-25),
@@ -70,6 +87,7 @@ export function renderDiag(el, nav) {
     const X = (x) => (mirror ? ox + vw * s * dpr - x * k : ox + x * k);
     const d = tracker.detector;
     const last = tracker.ring?.[tracker.ring.length - 1];
+    drawArmZone(g, tracker, (x, y) => ({ x: X(x), y: oy + y * k }), { fs: 13 * dpr, lw: 2 * dpr });
     const hz = d.cfg.hitZoneN;
     if (hz) {
       const cw = tracker.canvas.width, ch = tracker.canvas.height;
