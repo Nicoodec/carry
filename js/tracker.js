@@ -97,12 +97,9 @@ export class ShotDetector {
         }
       }
       const N = this.cfg.absentFrames;
-      if (this.absentCount >= N && this.armedFn && !this.armedFn()) {
-        // no está armado: alguien ha movido o tapado la bola → buscarla otra vez, sin leer nada
-        this.state = 'searching'; this.cand = null; this.stableCount = 0; this.absentCount = 0;
-        this.searchHint = { x: this.ball.x, y: this.ball.y };
-        return { state: 'searching', event: 'moved' };
-      }
+      // (antes, sin "armar", la bola que desaparecía se ignoraba: los golpes dados enseguida
+      // de colocar la bola se perdían en silencio. Ahora SIEMPRE se analiza; mover la bola
+      // con la mano o el palo lo descartan las reglas físicas: nada va a más de 10 m/s)
       if (this.absentCount >= N) {
         // impacto: la bola ya no está desde el fotograma (actual − N + 1)
         this.state = 'tracking';
@@ -117,6 +114,21 @@ export class ShotDetector {
       this.post.push(frame);
       if (this.post.length >= this.cfg.postFrames + this.cfg.absentFrames) {
         const shot = this.analyze();
+        const quiet = !shot || shot.relocated || (shot.rejected && !shot.fast && !shot.loud);
+        if (quiet) {
+          // nada rápido: la bola solo se tapó (palo apoyado, sombra, pie) o se movió.
+          // Si sigue en su sitio, volver a "lista" al momento; si no, buscarla ya (sin pausa:
+          // el golpe de verdad puede llegar medio segundo después)
+          const lastF = this.post[this.post.length - 1];
+          if (this.presence(lastF, this.ball) >= 0.55) {
+            this.state = 'ready'; this.absentCount = 0; this.post = [];
+            return { state: 'ready', event: 'covered', shot };
+          }
+          this.state = 'cooldown'; this.cooldownUntil = frame.t + 0.2;
+          this.searchHint = { x: this.ball.x, y: this.ball.y };
+          this.lastShot = shot;
+          return { state: 'cooldown', event: 'miss', shot };
+        }
         // lo que sigue en la zona sin la bola son objetos fijos (marcas, tees, montón de bolas…)
         if (shot && shot.ok) {
           const lastF = this.post[this.post.length - 1];
@@ -149,8 +161,14 @@ export class ShotDetector {
       else if (d > r * 1.35 && d < r2) { sOut += v; nOut++; }
     }
     if (!nIn || !nOut) return 0;
-    const c = sIn / nIn - sOut / nOut;
-    return clamp(c / Math.max(b.contrast, 12), -1, 2);
+    const out = sOut / nOut;
+    const c = sIn / nIn - out;
+    // sombra del jugador o exposición automática: todo se oscurece en la misma proporción.
+    // Se compara con el contraste esperado a esa luz (solo al oscurecer: un palo claro en el
+    // anillo no debe hacer que la bola "siga" estando)
+    if (b.out0 == null) b.out0 = Math.max(8, out);
+    const gain = clamp(out / b.out0, 0.25, 1);
+    return clamp(c / Math.max(b.contrast * gain, 12 * gain, 6), -1, 2);
   }
 
   // ── Búsqueda de la bola quieta ──
@@ -193,9 +211,10 @@ export class ShotDetector {
     const mask = new Uint8Array(W * H);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const v = luma[y * w + x];
-      if (v < 70) continue;
+      // (sin mínimo absoluto alto: con la sombra del jugador encima la bola baja a ~75)
+      if (v < 34) continue;
       const m = boxMean(x, y);
-      if (v - m > Math.max(20, 0.16 * (255 - m))) mask[(y - y0) * W + (x - x0)] = 1;
+      if (v - m > Math.max(14, Math.min(0.16 * (255 - m), 0.5 * m))) mask[(y - y0) * W + (x - x0)] = 1;
     }
     const k = Math.max(1, Math.round((expR || 6) * 0.4));
     const comps = blobs(openMask(mask, W, H, k), W, H, x0, y0, luma, w, rgb);
@@ -210,6 +229,12 @@ export class ShotDetector {
         const r2 = bw / 2;
         c = { ...c, x: (c.minx + c.maxx) / 2, y: c.miny + r2, area: Math.PI * r2 * r2 * 0.92, maxy: Math.round(c.miny + bw - 1) };
         bh = bw;
+      } else if (bw > bh * 1.45 && bh / 2 >= minR && bh / 2 <= maxR) {
+        // bola pegada al palo apoyado detrás (address): la bola es el extremo del lado del objetivo
+        const r2 = bh / 2, right = this.cfg.targetDir === 'right';
+        const cx = right ? c.maxx - r2 + 0.5 : c.minx + r2 - 0.5;
+        c = { ...c, x: cx, y: (c.miny + c.maxy) / 2, area: Math.PI * r2 * r2 * 0.92, minx: Math.round(cx - r2), maxx: Math.round(cx + r2), glued: true };
+        bw = bh;
       }
       const rBox = (bw + bh) / 4, rA = Math.sqrt(c.area / Math.PI);
       if (rA < minR || rA > maxR) continue;
@@ -227,7 +252,16 @@ export class ShotDetector {
     // medir contraste y radio fino de cada candidata
     const out = [];
     for (const c of cands) {
-      const m = this.measureBall(f, c.x, c.y, c.rA);
+      let m = this.measureBall(f, c.x, c.y, c.rA);
+      // la máscara puede quedarse corta (bola en sombra, mitad de abajo oscura): volver a medir
+      // con el radio encontrado hasta que no cambie
+      for (let it = 0; it < 2 && m && Math.abs(m.r - c.rA) > c.rA * 0.04; it++) {
+        const m2 = this.measureBall(f, m.x, m.y, m.r);
+        if (!m2) break;
+        const done = Math.abs(m2.r - m.r) < m.r * 0.04;
+        m = m2;
+        if (done) break;
+      }
       if (!m || m.contrast < 18) continue;
       const rd = this.roundness(f, m.x, m.y, m.r, m.bg, m.peak);
       if (!rd.ok) continue; // zapatilla, rama, reflejo… no es un círculo aislado
@@ -385,7 +419,7 @@ export class ShotDetector {
     if (!this.cfg.noEdgeFit) {
       for (let it = 0; it < 2; it++) {
         const fit = this.fitCircleEdge(f, out.x, out.y, out.r, bg);
-        if (!fit || Math.abs(fit.r - out.r) > out.r * 0.35 || Math.hypot(fit.x - out.x, fit.y - out.y) > out.r * 0.5) break;
+        if (!fit || Math.abs(fit.r - out.r) > out.r * 0.5 || Math.hypot(fit.x - out.x, fit.y - out.y) > out.r * 0.6) break;
         out = { ...out, x: fit.x, y: fit.y, r: fit.r, edge: fit.n, edgeRms: fit.rms };
       }
     }
@@ -607,16 +641,39 @@ export class ShotDetector {
       if (detections.length >= 2) {
         const a = detections[0], z = detections[detections.length - 1];
         if (z.t > a.t) v = Math.max(v, (Math.hypot(z.x - a.x, z.y - a.y) / (z.t - a.t)) * mmPerPx / 1000);
+      } else if (detections.length === 1) {
+        // un solo punto: estaba quieta en tSafe, así que como mínimo iba a esta velocidad
+        const d0 = detections[0];
+        if (d0.t > tSafe) v = Math.max(v, (Math.hypot(d0.x - b.x, d0.y - b.y) / (d0.t - tSafe)) * mmPerPx / 1000);
       }
       return v;
     };
-    const reject = (code, reason, voice) => { const fv = fastest(); return { ok: false, rejected: true, code, reason, voice, fast: fv > 10, fastSpeed: fv, ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections }; };
+    // ¿la bola se ESFUMÓ limpiamente? (su sitio queda vacío y alrededor todo igual que antes):
+    // eso es un golpe aunque no se haya podido medir. Si alrededor hay una mano, un pie o el
+    // palo apoyado, es que la han movido o tapado.
+    const vanished = () => {
+      const zf = frames[frames.length - 1];
+      const ring = (f) => {
+        let si = 0, ni = 0, so = 0, no = 0;
+        const R2 = b.r * 2.4;
+        for (let y = Math.max(0, Math.floor(b.y - R2)); y <= Math.min(h - 1, Math.ceil(b.y + R2)); y++) for (let x = Math.max(0, Math.floor(b.x - R2)); x <= Math.min(w - 1, Math.ceil(b.x + R2)); x++) {
+          const d = Math.hypot(x - b.x, y - b.y), v = f.luma[y * w + x];
+          if (d < b.r * 0.75) { si += v; ni++; } else if (d > b.r * 1.5 && d < R2) { so += v; no++; }
+        }
+        return { inn: si / Math.max(1, ni), out: so / Math.max(1, no) };
+      };
+      const a0 = ring(safe), z0 = ring(zf);
+      const same = Math.abs(z0.out - a0.out) < Math.max(8, sigma * 2.5, (a0.inn - a0.out) * 0.12);
+      const gone = z0.inn - z0.out < (a0.inn - a0.out) * 0.3;
+      return same && gone;
+    };
+    const reject = (code, reason, voice) => { const fv = fastest(); return { ok: false, rejected: true, code, reason, voice, fast: fv > 10, fastSpeed: fv, loud: fv <= 10 && !detections.length && vanished(), ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections }; };
     if (!detections.length) return reject('nofly', 'No vi salir la bola', 'No he visto salir la bola. Repite el golpe.');
     // ¿bola o cabeza del palo? Una estela conserva la "masa de luz" de la bola quieta (≈ π r² · contraste)
     // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.
     const ballMass = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
     for (const d of detections) d.massRatio = d.mass ? d.mass / ballMass : 1;
-    const heavy = detections.filter((d) => d.massRatio > 2.0).length;
+    const heavy = detections.filter((d) => d.massRatio > 1.8).length;
     // estela demasiado tenue (se ve < 30 % de la luz de la bola): su posición no es fiable
     const weak = detections.filter((d) => d.massRatio < 0.3).length;
     if (weak * 2 >= detections.length) return reject('weak', 'La bola se veía demasiado tenue para medirla bien', 'La bola casi no se ve. Necesito más luz. Repite el golpe.');

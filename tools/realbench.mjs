@@ -136,7 +136,15 @@ export function renderFrame(scene, st, t) {
   const ae = 1 + (r() - 0.5) * 0.04;
   const rgba = new Uint8ClampedArray(W * H * 4);
   const sig = cond.noise;
-  for (let i = 0, j = 0; i < W * H * 3; i += 3, j += 4) {
+  if (scene.fastNoise) {
+    // ruido de una tabla (mismo reparto, ~20 veces más rápido) para las sesiones largas
+    const G = (renderFrame._g ||= (() => { const q = mulberry(4242); return Float32Array.from({ length: 1 << 16 }, () => gauss(q)); })());
+    let o = (r() * 65536) | 0;
+    for (let i = 0, j = 0; i < W * H * 3; i += 3, j += 4) {
+      o = (o + 1 + ((i * 2654435761) >>> 28)) & 65535;
+      rgba[j] = buf[i] * ae + G[o] * sig; rgba[j + 1] = buf[i + 1] * ae + G[(o + 21911) & 65535] * sig; rgba[j + 2] = buf[i + 2] * ae + G[(o + 40503) & 65535] * sig; rgba[j + 3] = 255;
+    }
+  } else for (let i = 0, j = 0; i < W * H * 3; i += 3, j += 4) {
     rgba[j] = buf[i] * ae + gauss(r) * sig; rgba[j + 1] = buf[i + 1] * ae + gauss(r) * sig; rgba[j + 2] = buf[i + 2] * ae + gauss(r) * sig; rgba[j + 3] = 255;
   }
   return { w: W, h: H, t, rgba: { data: rgba, width: W, height: H }, luma: toLuma(rgba, W, H) };

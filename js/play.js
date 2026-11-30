@@ -48,6 +48,7 @@ export class PlayMode {
     if (this.source === 'camera') {
       this.cam = new CameraSource(r, (m) => this.onCameraMeasure(m));
       this.cam.armInfo = () => this.armSpeech();
+      this.cam.onQueued = () => { this.skip = true; }; // ya hay otro golpe esperando: acelerar la animación
       this.cam.start().then(() => this.cam.openCalib(true));
     }
     if (this.isRange) {
@@ -1147,7 +1148,7 @@ export class PlayMode {
           h('button', { class: 'row', style: 'width:100%;text-align:left', onclick: () => {
             close();
             this.source = k; Settings.set('shotSource', k);
-            if (k === 'camera' && !this.cam) { this.cam = new CameraSource(this.root, (m) => this.onCameraMeasure(m)); this.cam.armInfo = () => this.armSpeech(); this.cam.start().then(() => this.cam.openCalib(true)); }
+            if (k === 'camera' && !this.cam) { this.cam = new CameraSource(this.root, (m) => this.onCameraMeasure(m)); this.cam.armInfo = () => this.armSpeech(); this.cam.onQueued = () => { this.skip = true; }; this.cam.start().then(() => this.cam.openCalib(true)); }
             if (k !== 'camera' && this.cam) { this.cam.stop(); this.cam = null; }
             if (this.manualBtn && k !== 'manual') { this.manualBtn.remove(); this.manualBtn = null; }
             this.updateInputMode();

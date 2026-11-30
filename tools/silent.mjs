@@ -1,6 +1,6 @@
 import { simulateShot } from './realbench.mjs';
 const C = { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 8 };
-const quiet = (s) => s && !s.ok && s.rejected && !s.fast;
+const quiet = (s) => s && !s.ok && s.rejected && !s.fast && !s.loud;
 let n = 0, loud = 0;
 for (const [sp, ang] of [[0.3, 0], [0.8, 0.4], [1.5, 0], [2.5, 0.9], [1.0, -0.3], [0.5, 1.2]]) {
   const r = simulateShot(400 + n * 17, C, 40, 20, { nudge: sp, nudgeAng: ang }); n++;

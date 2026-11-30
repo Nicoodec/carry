@@ -369,7 +369,7 @@ export class LaunchMonitor {
 
   onShot(m, r) {
     if (m && m.relocated) { if (this.tracker) this.tracker.detector.cooldownUntil = 0; return; }
-    if (m && !m.ok && m.rejected && !m.fast) { this.setPill('search', 'Bola movida'); return; } // nada rápido: solo se movió la bola
+    if (m && !m.ok && m.rejected && !m.fast && !m.loud) { this.setPill('search', 'Bola movida'); return; } // nada rápido y alguien junto a la bola: solo se movió
     if (!m || !m.ok) {
       this.setPill('', m?.reason || 'No se pudo leer el golpe');
       toast((m?.reason || 'Golpe no leído') + ' · no se ha guardado nada', 3200);
@@ -624,10 +624,22 @@ export class CameraSource {
         onUpdate: (r) => this.onUpdate(r),
         onShot: (m) => {
           this.lastRead = m;
-          if (this.prompt.mode === 'wait' || this.pf) return;
+          if (this.pf) return;
           if (m && m.relocated) { this.tracker.detector.cooldownUntil = 0; return; } // la bola solo se ha movido de sitio
+          if (this.prompt.mode === 'wait') {
+            // golpe dado mientras la bola de la pantalla aún está en juego: ANTES se perdía en
+            // silencio. Ahora se guarda y se juega en cuanto acabe la animación (que se acelera)
+            if (m && m.ok) {
+              this.queued = { m, at: performance.now() };
+              beep();
+              say('Golpe recibido.', { interrupt: false });
+              if (this.onQueued) this.onQueued();
+              return;
+            }
+            if (m && m.rejected && !m.fast && !m.loud) return;
+          }
           if (m && m.ok) { this.onMeasure(m); return; }
-          if (m && m.rejected && !m.fast) return; // nada rápido en la imagen: solo se movió la bola, nada que decir
+          if (m && m.rejected && !m.fast && !m.loud) return; // nada rápido y algo junto a la bola: solo se movió, nada que decir
           // descartado: NO se juega ni cuenta golpe; se explica por qué
           toast(`${(m && m.reason) || 'Golpe no leído'} · no cuenta, repite`, 3400);
           say((m && m.voice) || 'No lo he leído. Repite el golpe.', { interrupt: true });
@@ -644,6 +656,12 @@ export class CameraSource {
   setPrompt(mode, text) {
     if (mode !== 'wait' && this.prompt.mode === 'wait' && this.gate) this.gate.reset();
     this.prompt = { mode, text };
+    // golpe que llegó durante la animación: jugarlo ya (no hace falta repetirlo)
+    if (mode !== 'wait' && this.queued) {
+      const q = this.queued; this.queued = null;
+      if (this.tracker?.arm) this.tracker.arm.pendingVoice = null;
+      if (performance.now() - q.at < 45000) { setTimeout(() => { if (this.prompt.mode !== 'wait') this.onMeasure(q.m); }, 650); return; }
+    }
     // la bola ya estaba lista durante la animación: decirlo ahora, con el palo nuevo
     const A = this.tracker?.arm;
     if (mode !== 'wait' && A?.pendingVoice) { const f = A.pendingVoice; A.pendingVoice = null; if (A.armed) setTimeout(f, 400); }
