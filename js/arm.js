@@ -11,7 +11,7 @@ import { Rig } from './rig.js';
 import { FAKE } from './fakecam.js';
 
 const BALL_R_MM = 21.335;
-export const ARM_MODES = [['hand', 'Mano arriba'], ['auto', 'Automático'], ['off', 'Siempre']];
+export const ARM_MODES = [['auto', 'Automático'], ['off', 'Siempre']];
 const ARM_TIMEOUT = 45; // s armado sin golpear → se desarma
 
 export class ArmWatcher {
@@ -29,7 +29,8 @@ export class ArmWatcher {
     this.handSeenAt = 0;
     this.autoZoneN = null;
   }
-  get mode() { return Settings.data.armMode || 'hand'; }
+  // (el modo 'mano' se retiró: cualquier valor antiguo se trata como automático)
+  get mode() { const m = Settings.data.armMode; return m === 'off' ? 'off' : 'auto'; }
   on(fn) { this.listeners.push(fn); return () => { this.listeners = this.listeners.filter((f) => f !== fn); }; }
   emit(type, extra) { for (const f of this.listeners) { try { f(type, extra); } catch (e) { console.error(e); } } }
 
@@ -89,10 +90,10 @@ export class ArmWatcher {
       // se arma sola con la bola quieta 1,2 s; se desarma si la bola se pierde
       if (!this.armed && d.state === 'ready' && t - this.readySince > 1.2) this.setArmed(true, t);
     }
-    this.watchHand(frame);
+    if (mode === 'hand') this.watchHand(frame);
     if (this.armed) {
       if (d.state === 'searching' && this.searchSince && t - this.searchSince > 0.5) { this.setArmed(false, t); this.emit('lost'); }
-      else if (d.state === 'ready' && t - this.armedAt > ARM_TIMEOUT) { this.setArmed(false, t); this.emit('timeout'); }
+      else if (mode === 'hand' && d.state === 'ready' && t - this.armedAt > ARM_TIMEOUT) { this.setArmed(false, t); this.emit('timeout'); }
     }
   }
 

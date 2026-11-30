@@ -601,7 +601,16 @@ export class ShotDetector {
     }
     const tImpactLo = lastWithBall.t, tImpactHi = this.post[0].t;
     const fps = 1 / Math.max(1e-3, (this.post[this.post.length - 1].t - this.post[0].t) / (this.post.length - 1));
-    const reject = (code, reason, voice) => ({ ok: false, rejected: true, code, reason, voice, ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections });
+    // ¿hubo algo RÁPIDO (palo o bola)? Un golpe real siempre lo tiene; mover la bola con la mano, no
+    const fastest = () => {
+      let v = clubSpeedPx ? (clubSpeedPx * mmPerPx) / 1000 : 0;
+      if (detections.length >= 2) {
+        const a = detections[0], z = detections[detections.length - 1];
+        if (z.t > a.t) v = Math.max(v, (Math.hypot(z.x - a.x, z.y - a.y) / (z.t - a.t)) * mmPerPx / 1000);
+      }
+      return v;
+    };
+    const reject = (code, reason, voice) => { const fv = fastest(); return { ok: false, rejected: true, code, reason, voice, fast: fv > 10, fastSpeed: fv, ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections }; };
     if (!detections.length) return reject('nofly', 'No vi salir la bola', 'No he visto salir la bola. Repite el golpe.');
     // ¿bola o cabeza del palo? Una estela conserva la "masa de luz" de la bola quieta (≈ π r² · contraste)
     // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.

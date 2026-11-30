@@ -51,7 +51,6 @@ export class Preflight {
         h('div', { class: 'flex' },
           this.onChangeCamera ? h('button', { class: 'btn small', onclick: () => this.onChangeCamera() }, 'Elegir cámara') : null,
           this.zoneBtn = h('button', { class: 'btn small', onclick: () => this.setDrawMode(this.drawMode === 'hit' ? false : 'hit') }, 'Zona de golpeo'),
-          this.handBtn = h('button', { class: 'btn small', onclick: () => this.setDrawMode(this.drawMode === 'hand' ? false : 'hand') }, 'Zona de la mano'),
           h('button', { class: 'btn small', onclick: () => { this.tracker.detector.reset(); say('Buscando la bola'); } }, 'Buscar bola'),
           h('button', { class: 'btn small', onclick: () => this.showLog() }, 'Registro'),
         )),
@@ -211,7 +210,7 @@ export class Preflight {
     else if (bL && bL.contrast >= 45) add('light', 'warn', 'Luz', 'La bola se ve, pero más luz subiría los fotogramas', null);
     else if (bL && bL.contrast >= 22) add('light', 'warn', 'Luz', 'La bola se ve con poco contraste: más luz sobre la bola', 'La bola se ve con poca luz. Ilumínala un poco más.');
     else if (T.black) add('light', 'wait', 'Luz', 'Sin imagen todavía');
-    else if (L < 12) add('light', 'bad', 'Luz', 'La imagen está muy oscura', 'Está muy oscuro. Necesito más luz.');
+    else if (L < 12 && (T.frameCount || 0) > 90) add('light', 'bad', 'Luz', 'La imagen está muy oscura', 'Está muy oscuro. Necesito más luz.');
     else add('light', 'ok', 'Luz', `Imagen correcta (${Math.round(L)})`);
     // 3. nivel
     if (!this.level) add('level', 'warn', 'Nivel', this.needMotionTap ? 'Toca la imagen para activar el nivel' : 'Sin datos del sensor de movimiento');
@@ -251,13 +250,6 @@ export class Preflight {
       else if (c >= 25) add('contrast', 'warn', 'Contraste', 'Poco contraste: un fondo más oscuro ayuda', 'Hay poco contraste. Pon algo oscuro detrás de la bola.');
       else add('contrast', 'bad', 'Contraste', 'La bola no destaca del fondo', 'La bola no destaca del fondo.');
     }
-    // 7b. armado con la mano
-    const A = T.arm;
-    if (A && A.mode === 'hand') {
-      if (this.drawMode === 'hand') add('hand', 'wait', 'Mano', 'Arrastra el dedo donde levantarás la mano (arriba de la cabeza o a un lado, lejos de la bola)', null);
-      else if (this.handSeen) add('hand', 'ok', 'Mano', 'Detectada: cada golpe se arma levantando la mano en el recuadro azul');
-      else add('hand', 'warn', 'Mano', 'Prueba: levanta la mano dentro del recuadro azul. Si no lo ves, pulsa “Zona de la mano” y márcalo', 'Ahora levanta la mano dentro del recuadro azul para probar el armado.');
-    } else if (A && A.mode === 'auto') add('hand', 'ok', 'Armado', 'Automático: se arma con la bola quieta un segundo');
     // 8. estabilidad
     if (st.motion > 9) add('still', 'warn', 'Estabilidad', 'Algo se mueve mucho en la imagen (¿trípode suelto?)', 'Algo se mueve en la imagen. Revisa el trípode.');
     else add('still', 'ok', 'Estabilidad', 'Imagen estable');

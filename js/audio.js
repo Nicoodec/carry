@@ -8,6 +8,8 @@ export function setSoundEnabled(v) { enabled = v; }
 
 let speechUnlocked = false;
 export function unlockAudio() {
+  // iOS pausa la voz al bloquear la pantalla o cambiar de app: reanudarla en cada toque
+  if (window.speechSynthesis) { try { if (speechSynthesis.paused) speechSynthesis.resume(); unstick(); } catch {} }
   // iOS solo deja hablar tras un toque: una frase vacía dentro del toque desbloquea la voz
   if (!speechUnlocked && window.speechSynthesis) {
     try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechUnlocked = true; } catch {}
@@ -121,20 +123,36 @@ function pickVoice() {
   return esVoice;
 }
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { esVoice = null; pickVoice(); };
+// iOS a veces deja la voz "hablando" para siempre sin sonar (tras una interrupción): entonces
+// ningún aviso se dice nunca. Si una frase lleva demasiado, se cancela y la voz vuelve a funcionar.
+let speakT = 0, speakLen = 0;
+function unstick() {
+  if (!window.speechSynthesis) return;
+  const busy = speechSynthesis.speaking || speechSynthesis.pending;
+  if (!busy) { speakT = 0; return; }
+  const limit = 2500 + speakLen * 110; // margen generoso según la longitud de la frase
+  if (speakT && performance.now() - speakT > limit) { try { speechSynthesis.cancel(); } catch {} speakT = 0; }
+}
 // interrupt=false: no corta una frase en curso (los avisos esperan a que acabe)
 export function say(text, { interrupt = true } = {}) {
   if (!voiceOn || !window.speechSynthesis) return false;
+  unstick();
   if (!interrupt && (speechSynthesis.speaking || speechSynthesis.pending)) return false;
   try {
     if (interrupt) speechSynthesis.cancel();
+    if (speechSynthesis.paused) speechSynthesis.resume();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'es-ES'; u.rate = 1.05; u.pitch = 1;
     const v = pickVoice(); if (v) u.voice = v;
+    u.onend = u.onerror = () => { speakT = 0; };
+    speakT = performance.now(); speakLen = text.length;
     speechSynthesis.speak(u);
     return true;
   } catch { return false; }
 }
-export const isSpeaking = () => !!(window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending));
+export const isSpeaking = () => { unstick(); return !!(window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending)); };
+// al volver a la app: reanudar la voz
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden && window.speechSynthesis) { try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch {} speakT = 0; } });
 
 // Pitido corto (bola lista): usa el mismo contexto de audio desbloqueado
 export function sfxBeep() {

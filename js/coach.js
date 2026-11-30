@@ -72,8 +72,8 @@ export class ShotCoach {
     if (ev.level !== 'ok') return ev;
     const A = this.tracker.arm;
     if (!A || A.mode === 'off') return ev;
-    if (A.armed) return { level: 'ok', title: 'ARMADO · GOLPEA', detail: 'Leyendo el próximo golpe', voice: null };
-    if (A.mode === 'auto') return { level: 'none', title: 'QUIETO…', detail: 'Armando con la bola quieta' };
+    if (A.armed) return { level: 'ok', title: 'LISTO · GOLPEA', detail: '', voice: null }; // la voz la pone el aviso de "lista"
+    if (A.mode === 'auto') return { level: 'none', title: 'BOLA VISTA…', detail: 'Un segundo quieta y lista' };
     return { level: 'none', title: 'LEVANTA LA MANO ✋', detail: 'En el recuadro azul para armar el golpe', voice: 'Levanta la mano para armar.', once: true, hand: true };
   }
 
@@ -102,7 +102,7 @@ export class ShotCoach {
     const L = T.stats?.meanLuma ?? 100;
     const b = d.ball || d.cand;
     if (T.black) return { level: 'alert', title: 'SIN IMAGEN', detail: 'La cámara da imagen negra: probando otro modo…', voice: 'La cámara no da imagen. Pruebo otro modo.' };
-    if (!b && L < 12) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está muy oscura', voice: 'Está muy oscuro. Necesito más luz.' };
+    if (!b && L < 12 && (T.frameCount || 0) > 90) return { level: 'alert', title: 'FALTA LUZ', detail: 'La imagen está muy oscura', voice: 'Está muy oscuro. Necesito más luz.' };
     if (T._lastFrameWall && performance.now() - T._lastFrameWall > 2500) return { level: 'alert', title: 'CÁMARA PARADA', detail: 'Reiniciando la cámara…', voice: 'La cámara se ha parado. La reinicio.' };
     // 3. Bola
     if (!b && rig.hitZone) return { level: 'none', title: 'COLOCA LA BOLA', detail: 'Dentro de la zona verde', voice: 'Coloca la bola dentro de la zona.' };

@@ -157,7 +157,7 @@ export function simulateShot(seed, cond, speed, vla, opts = {}) {
   for (let i = 0; i < Math.round(2.2 * fps); i++) {
     const t = i * dt;
     let st = { ball: { x: b.x, y: b.y }, club: null };
-    if (t > tImp - 0.05 && t < tImp) st.club = { x: b.x - (tImp - t) * pxs * 0.7 - 10, y: b.y + 4, blur: pxs * 0.7 * cond.exposure };
+    if (!opts.nudge && t > tImp - 0.05 && t < tImp) st.club = { x: b.x - (tImp - t) * pxs * 0.7 - 10, y: b.y + 4, blur: pxs * 0.7 * cond.exposure };
     if (opts.nudge && t >= tImp) {
       // mano que arrastra la bola despacio (no es un golpe): opts.nudge m/s, en cualquier dirección
       const s = Math.min((t - tImp) * (opts.nudge * 1000) / mmPerPx, b.r * 14);

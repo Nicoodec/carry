@@ -34,14 +34,25 @@ export class VoiceGate {
 }
 
 // Habla de los eventos de armado (pitido + voz)
-export function armVoice(tracker, extraFn) {
+export function armVoice(tracker, extraFn, canSpeak) {
   if (!tracker?.arm) return () => {};
+  const speakReady = () => {
+    beep();
+    const x = extraFn ? extraFn() : '';
+    const txt = `Lista${x ? '. ' + x : ''}. Golpea.`;
+    // si la voz está ocupada (p. ej. diciendo el resultado), se intenta otra vez enseguida
+    if (!say(txt, { interrupt: false })) setTimeout(() => { if (tracker.arm?.armed) say(txt, { interrupt: false }); }, 1800);
+  };
   return tracker.arm.on((type) => {
     if (tracker.arm.quiet) return; // en la preparación habla la propia preparación
-    if (type === 'armed') { beep(); const x = extraFn ? extraFn() : ''; say(`Armado${x ? '. ' + x : ''}. Golpea.`, { interrupt: true }); }
+    if (type === 'armed') {
+      // mientras vuela la bola anterior en pantalla se espera (el palo aún no es el del siguiente golpe)
+      if (canSpeak && !canSpeak()) { tracker.arm.pendingVoice = speakReady; return; }
+      speakReady();
+    }
     else if (type === 'noball' && tracker.arm.mode === 'hand') say('Primero coloca la bola en la zona.', { interrupt: true });
     else if (type === 'timeout') say('Desarmado. Levanta la mano cuando estés listo.');
-    else if (type === 'lost') say('Bola movida. Vuelve a armar con la mano.');
+    // 'lost' (bola movida): en automático se vuelve a armar sola, sin decir nada
   });
 }
 
@@ -289,7 +300,7 @@ export class LaunchMonitor {
       this.coach ||= new ShotCoach(this.tracker);
       this.gate ||= new VoiceGate();
       const ev = this.coach.evaluate();
-      this.setPill(ev.level === 'ok' ? 'ready' : ev.level === 'alert' ? '' : 'search', ev.level === 'ok' ? (ev.title === 'ARMADO · GOLPEA' ? 'Armado · golpea' : '¡Listo! Golpea') : ev.title.charAt(0) + ev.title.slice(1).toLowerCase());
+      this.setPill(ev.level === 'ok' ? 'ready' : ev.level === 'alert' ? '' : 'search', ev.level === 'ok' ? '¡Listo! Golpea' : ev.title.charAt(0) + ev.title.slice(1).toLowerCase());
       if (!this.pf) this.gate.push(ev.voice, ev.level === 'ok', ev.once);
     }
     if (r.state === 'searching' || r.state === 'ready') { /* gestionado por el ayudante */ }
@@ -358,6 +369,7 @@ export class LaunchMonitor {
 
   onShot(m, r) {
     if (m && m.relocated) { if (this.tracker) this.tracker.detector.cooldownUntil = 0; return; }
+    if (m && !m.ok && m.rejected && !m.fast) { this.setPill('search', 'Bola movida'); return; } // nada rápido: solo se movió la bola
     if (!m || !m.ok) {
       this.setPill('', m?.reason || 'No se pudo leer el golpe');
       toast((m?.reason || 'Golpe no leído') + ' · no se ha guardado nada', 3200);
@@ -615,13 +627,14 @@ export class CameraSource {
           if (this.prompt.mode === 'wait' || this.pf) return;
           if (m && m.relocated) { this.tracker.detector.cooldownUntil = 0; return; } // la bola solo se ha movido de sitio
           if (m && m.ok) { this.onMeasure(m); return; }
+          if (m && m.rejected && !m.fast) return; // nada rápido en la imagen: solo se movió la bola, nada que decir
           // descartado: NO se juega ni cuenta golpe; se explica por qué
           toast(`${(m && m.reason) || 'Golpe no leído'} · no cuenta, repite`, 3400);
           say((m && m.voice) || 'No lo he leído. Repite el golpe.', { interrupt: true });
           if (this.gate) this.gate.reset();
         },
       });
-      this.offArm = armVoice(this.tracker, () => (this.armInfo ? this.armInfo() : ''));
+      this.offArm = armVoice(this.tracker, () => (this.armInfo ? this.armInfo() : ''), () => this.prompt.mode !== 'wait' && !this.pf);
     } catch (e) {
       this.st.textContent = 'Sin cámara';
       this.setBig('SIN CÁMARA', LiveTracker.explain(e), '#ff4d4f');
@@ -631,6 +644,9 @@ export class CameraSource {
   setPrompt(mode, text) {
     if (mode !== 'wait' && this.prompt.mode === 'wait' && this.gate) this.gate.reset();
     this.prompt = { mode, text };
+    // la bola ya estaba lista durante la animación: decirlo ahora, con el palo nuevo
+    const A = this.tracker?.arm;
+    if (mode !== 'wait' && A?.pendingVoice) { const f = A.pendingVoice; A.pendingVoice = null; if (A.armed) setTimeout(f, 400); }
     if (mode === 'wait') this.setBig('ESPERA', text || 'Bola en juego: no golpees todavía', '#9aa6a2');
     else this.render(this.lastState);
   }
