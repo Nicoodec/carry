@@ -211,7 +211,7 @@ export function renderGuide(el, nav, back = 'home') {
             ['Dice que el trípode se ha movido', 'Déjalo como estaba o repite “Preparar cámara y trípode” para guardar la nueva posición.'],
             ['La cámara va a 30 fps', 'Pulsa “Elegir cámara” en la preparación y usa la trasera 0,5×.'],
             ['No pide permiso de cámara', 'Ajustes › Apps › Safari › Cámara › Permitir, y abre la app desde el icono.'],
-            ['No se oye la voz', 'Sube el volumen y quita el modo silencio. Comprueba que “Voz con los resultados” está activado en Ajustes.'],
+            ['No se oye la voz', 'Ajustes › Sonido › “Probar voz”. La voz grabada suena aunque el iPhone esté en silencio; si no oyes nada, sube el volumen con los botones laterales (con la app abierta) y comprueba que “Voz con los resultados” está activado.'],
             ['Las distancias no cuadran', 'En Ajustes pon tu velocidad de swing, temperatura y firmeza del campo. Recuerda que los campos de montaña están en altura: la bola vuela más.'],
           ].map(([q, a]) => h('details', {}, h('summary', {}, q), h('p', {}, a)))),
       ])),

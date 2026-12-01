@@ -1,20 +1,31 @@
 // ─────────────────────────────────────────────────────────────
 //  CARRY · Sonido sintetizado (Web Audio) y voz
 // ─────────────────────────────────────────────────────────────
+import { plan } from './voztext.js';
 let ac = null, master = null, noiseBuf = null;
 let enabled = true;
 
 export function setSoundEnabled(v) { enabled = v; }
 
 let speechUnlocked = false;
+// iOS 17+: con la sesión en "reproducción" el audio de la app suena aunque el iPhone esté en
+// modo silencio (si no, la voz y los pitidos quedan mudos sin avisar)
+function playbackSession() { try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch {} }
+playbackSession();
 export function unlockAudio() {
+  playbackSession();
   // iOS pausa la voz al bloquear la pantalla o cambiar de app: reanudarla en cada toque
   if (window.speechSynthesis) { try { if (speechSynthesis.paused) speechSynthesis.resume(); unstick(); } catch {} }
   // iOS solo deja hablar tras un toque: una frase vacía dentro del toque desbloquea la voz
   if (!speechUnlocked && window.speechSynthesis) {
-    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechUnlocked = true; } catch {}
+    try { const u = new SpeechSynthesisUtterance('.'); u.volume = 0.01; u.rate = 2; speechSynthesis.speak(u); speechUnlocked = true; } catch {}
   }
-  if (ac) { if (ac.state === 'suspended' || ac.state === 'interrupted') ac.resume(); return; }
+  if (ac) {
+    if (ac.state === 'suspended' || ac.state === 'interrupted') ac.resume();
+    // iOS solo da sonido de verdad tras reproducir algo DENTRO del toque
+    if (!ac._primed) prime();
+    return;
+  }
   try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
     master = ac.createGain(); master.gain.value = 0.8; master.connect(ac.destination);
@@ -22,8 +33,12 @@ export function unlockAudio() {
     noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    prime();
+    ac.onstatechange = () => { if (ac.state === 'interrupted' || ac.state === 'suspended') setTimeout(() => { try { ac.resume(); } catch {} }, 300); };
+    loadVoz().then(() => prewarm()).catch(() => {});
   } catch { ac = null; }
 }
+function prime() { try { const s = ac.createBufferSource(); s.buffer = ac.createBuffer(1, 1, 22050); s.connect(ac.destination); s.start(0); ac._primed = true; } catch {} }
 
 function noise(t, dur, { type = 'bandpass', f = 2000, q = 1, gain = 0.5, attack = 0.001, decay } = {}) {
   const src = ac.createBufferSource(); src.buffer = noiseBuf;
@@ -114,8 +129,88 @@ export function ambience(on, theme = 'parkland') {
 }
 
 // ── Voz ──
-let voiceOn = true, esVoice = null;
+let voiceOn = true, esVoice = null, engine = 'rec';
 export function setVoice(v) { voiceOn = v; }
+export function setVoiceEngine(e) { engine = e === 'ios' ? 'ios' : 'rec'; }
+
+// Voz grabada (audio/voz.bin): frases y números grabados que se encadenan.
+// Suena como cualquier audio de la app: más alta, siempre igual y también en modo silencio.
+let vozIdx = null, vozBytes = null, vozLoading = null, vozGain = null;
+const vozBuf = new Map();
+export function loadVoz() {
+  if (vozIdx) return Promise.resolve();
+  if (vozLoading) return vozLoading;
+  vozLoading = fetch(new URL('../audio/voz.bin', import.meta.url)).then((r) => { if (!r.ok) throw new Error('voz ' + r.status); return r.arrayBuffer(); }).then((ab) => {
+    const n = new DataView(ab).getUint32(0, true);
+    const head = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 4, n)));
+    vozBytes = new Uint8Array(ab, 4 + n);
+    vozIdx = head.index;
+  }).catch((e) => { vozLoading = null; throw e; });
+  return vozLoading;
+}
+if (typeof window !== 'undefined') setTimeout(() => loadVoz().catch(() => {}), 1500);
+const hasClip = (k) => !!(vozIdx && vozIdx[k]);
+function trimBuf(b) {
+  // quitar el silencio del principio y del final (relleno del MP3)
+  const d = b.getChannelData(0), thr = 0.012;
+  let i0 = 0, i1 = d.length - 1;
+  while (i0 < d.length && Math.abs(d[i0]) < thr) i0++;
+  while (i1 > i0 && Math.abs(d[i1]) < thr) i1--;
+  i0 = Math.max(0, i0 - Math.round(b.sampleRate * 0.008)); i1 = Math.min(d.length - 1, i1 + Math.round(b.sampleRate * 0.02));
+  const n = Math.max(1, i1 - i0 + 1);
+  const o = ac.createBuffer(1, n, b.sampleRate);
+  o.getChannelData(0).set(d.subarray(i0, i0 + n));
+  return o;
+}
+function clipBuf(key) {
+  if (vozBuf.has(key)) { const p = vozBuf.get(key); vozBuf.delete(key); vozBuf.set(key, p); return p; }
+  const [o, l] = vozIdx[key];
+  const bytes = vozBytes.slice(o, o + l).buffer;
+  const p = new Promise((res, rej) => ac.decodeAudioData(bytes, res, rej)).then(trimBuf);
+  p.catch(() => vozBuf.delete(key));
+  vozBuf.set(key, p);
+  while (vozBuf.size > 140) vozBuf.delete(vozBuf.keys().next().value); // memoria acotada
+  return p;
+}
+// lo que se dice a menudo, ya decodificado
+function prewarm() {
+  if (!ac || !vozIdx) return;
+  const keys = ['lista', 'golpea', 'golpe recibido', 'repite el golpe', 'no he visto salir la bola', 'no lo he leido', 'carry', 'metros', 'a', 'quedan', 'velocidad', 'salida', 'grados',
+    'hierro 7', 'hierro 8', 'hierro 9', 'pitching', 'hierro 6', 'hierro 5', 'gap 50 grados', 'sand 56 grados', 'lob 60 grados', 'hibrido', 'hierro 4', 'necesito mas luz', 'coloca la bola dentro de la zona', 'en green', 'calle', 'rough', 'bunker', 'par', 'bogey', 'birdie'];
+  let i = 0;
+  const next = () => { if (i < keys.length) { const k = keys[i++]; if (hasClip(k)) clipBuf(k).catch(() => {}).then(() => setTimeout(next, 30)); else next(); } };
+  next();
+}
+let vozSrcs = [], vozBusyUntil = 0, vozPending = false, vozGen = 0;
+function vozStop() { vozGen++; for (const x of vozSrcs) { try { x.stop(); } catch {} } vozSrcs = []; vozBusyUntil = 0; vozPending = false; }
+const vozBusy = () => vozPending || (!!ac && ac.currentTime < vozBusyUntil);
+function sayRec(seq) {
+  const gen = ++vozGen;
+  vozPending = true;
+  if (ac.state !== 'running') { try { ac.resume(); } catch {} }
+  Promise.all(seq.map((x) => clipBuf(x.key))).then((bufs) => {
+    if (gen !== vozGen) return;
+    if (!vozGain) {
+      vozGain = ac.createGain(); vozGain.gain.value = 1.5;
+      const comp = ac.createDynamicsCompressor(); comp.threshold.value = -20; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.003; comp.release.value = 0.15;
+      vozGain.connect(comp); comp.connect(ac.destination);
+    }
+    vozSrcs = vozSrcs.filter((x) => x._end > ac.currentTime);
+    let t = ac.currentTime + 0.04;
+    bufs.forEach((b, i) => {
+      if (i > 0) t += [0.03, 0.12, 0.22][seq[i].pause] ?? 0.03;
+      const src = ac.createBufferSource(); src.buffer = b; src.connect(vozGain); src.start(t);
+      src._end = t + b.duration;
+      vozSrcs.push(src);
+      t += b.duration;
+    });
+    vozBusyUntil = t; vozPending = false;
+    VOZ.last = { how: 'grabada', at: Date.now() };
+  }).catch(() => { vozPending = false; });
+}
+// estado para el diagnóstico
+export const VOZ = { last: null, missed: [] };
+export const voiceInfo = () => ({ engine, loaded: !!vozIdx, clips: vozIdx ? Object.keys(vozIdx).length : 0, ctx: ac ? ac.state : 'sin desbloquear', session: (typeof navigator !== 'undefined' && navigator.audioSession?.type) || 'n/d', last: VOZ.last, missed: VOZ.missed.slice(-8) });
 function pickVoice() {
   if (esVoice || !window.speechSynthesis) return esVoice;
   const vs = speechSynthesis.getVoices();
@@ -134,25 +229,44 @@ function unstick() {
   if (speakT && performance.now() - speakT > limit) { try { speechSynthesis.cancel(); } catch {} speakT = 0; }
 }
 // interrupt=false: no corta una frase en curso (los avisos esperan a que acabe)
+const synthBusy = () => !!(window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending));
 export function say(text, { interrupt = true } = {}) {
-  if (!voiceOn || !window.speechSynthesis) return false;
+  if (!voiceOn || !text) return false;
   unstick();
-  if (!interrupt && (speechSynthesis.speaking || speechSynthesis.pending)) return false;
+  if (!interrupt && (vozBusy() || synthBusy())) return false;
+  // 1) voz grabada
+  if (engine === 'rec' && ac && vozIdx) {
+    const seq = plan(text, hasClip);
+    if (seq && seq.length) {
+      if (interrupt) { vozStop(); if (synthBusy()) { try { speechSynthesis.cancel(); } catch {} } }
+      sayRec(seq);
+      return true;
+    }
+    VOZ.missed.push(text); if (VOZ.missed.length > 30) VOZ.missed.shift();
+  }
+  // 2) voz del iPhone
+  if (!window.speechSynthesis) return false;
   try {
-    if (interrupt) speechSynthesis.cancel();
-    if (speechSynthesis.paused) speechSynthesis.resume();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'es-ES'; u.rate = 1.05; u.pitch = 1;
-    const v = pickVoice(); if (v) u.voice = v;
-    u.onend = u.onerror = () => { speakT = 0; };
-    speakT = performance.now(); speakLen = text.length;
-    speechSynthesis.speak(u);
+    if (interrupt) vozStop();
+    const speak = () => {
+      if (speechSynthesis.paused) speechSynthesis.resume();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'es-ES'; u.rate = 1.05; u.pitch = 1; u.volume = 1;
+      const v = pickVoice(); if (v) u.voice = v;
+      u.onstart = () => { VOZ.last = { how: 'iPhone', at: Date.now() }; };
+      u.onend = u.onerror = () => { speakT = 0; };
+      speakT = performance.now(); speakLen = text.length;
+      speechSynthesis.speak(u);
+    };
+    // Safari: cancelar y hablar en el mismo instante pierde la frase nueva → esperar un poco
+    if (interrupt && synthBusy()) { speechSynthesis.cancel(); speakT = performance.now(); speakLen = text.length; setTimeout(speak, 120); }
+    else speak();
     return true;
   } catch { return false; }
 }
-export const isSpeaking = () => { unstick(); return !!(window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending)); };
+export const isSpeaking = () => { unstick(); return vozBusy() || synthBusy(); };
 // al volver a la app: reanudar la voz
-if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden && window.speechSynthesis) { try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch {} speakT = 0; } });
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.hidden) return; playbackSession(); if (ac && ac.state !== 'running') { try { ac.resume(); } catch {} } if (window.speechSynthesis) { try { speechSynthesis.cancel(); speechSynthesis.resume(); } catch {} speakT = 0; } });
 
 // Pitido corto (bola lista): usa el mismo contexto de audio desbloqueado
 export function sfxBeep() {

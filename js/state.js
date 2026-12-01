@@ -13,6 +13,7 @@ const DEFAULTS = {
   skill: 0.5, // 0 principiante · 1 tour
   bag: CLUB_IDS.filter((c) => !['DR', '3W', '5W'].includes(c)), // campo par 3: sin driver ni maderas
   voice: true,
+  voiceEngine: 'rec', // rec (voz grabada: suena siempre, también en silencio) | ios (voz del iPhone)
   sound: true,
   // cámara
   lens: 'ultra',

@@ -10,6 +10,7 @@ import { chooseCameraWizard } from './preflight.js';
 import { Settings } from './state.js';
 import { Recorder } from './recorder.js';
 import { drawArmZone } from './arm.js';
+import { voiceInfo } from './audio.js';
 
 export function renderDiag(el, nav) {
   el.innerHTML = '';
@@ -51,6 +52,7 @@ export function renderDiag(el, nav) {
     const lines = [
       `CARRY diagnóstico · ${new Date().toISOString()}`,
       `Dispositivo: ${navigator.userAgent.replace(/\(KHTML.*$/, '')}`,
+      `Voz: ${JSON.stringify(voiceInfo())}`,
       `Pantalla: ${screen.width}x${screen.height} @${devicePixelRatio} · app instalada: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? 'sí' : 'no'}`,
       `Montaje: ${KIND_LABEL[rig.kind] || '-'} (${rig.label || '-'}) · fps guardados ${rig.fps || '-'} · ${rig.width || '?'}x${rig.height || '?'} · marca ${rig.ballZone ? 'sí' : 'no'} · referencia ${rig.bgRef ? 'sí' : 'no'}`,
       `Cámara: ${T?.camLabelRaw || '-'} · config ${T?.config || '-'} · ajustes ${s.width || '?'}x${s.height || '?'} @${s.frameRate ? Math.round(s.frameRate) : '?'} · estado ${T?.track?.readyState || '-'}`,

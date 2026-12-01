@@ -14,7 +14,7 @@ import { HomeHero, holeOfTheDay } from './hero.js';
 import { courseThumb } from './thumbs.js';
 import { PlayMode, PCOLORS } from './play.js';
 import { modal, toast, seg, toggle, row, select, icon } from './ui.js';
-import { unlockAudio, setVoice, setSoundEnabled, sfxUI } from './audio.js';
+import { unlockAudio, setVoice, setSoundEnabled, sfxUI, setVoiceEngine, say, loadVoz, voiceInfo } from './audio.js';
 import { drawSide, drawTop, clubColor } from './charts.js';
 import { CLUB_IDS, clubById } from './clubs.js';
 
@@ -368,6 +368,8 @@ function renderSettings(el) {
     h('div', { class: 'list' },
       row('Efectos de sonido', toggle(D.sound, (v) => { Settings.set('sound', v); setSoundEnabled(v); })),
       row('Voz con los resultados', toggle(D.voice, (v) => { Settings.set('voice', v); setVoice(v); })),
+      row('Tipo de voz', seg([['rec', 'Grabada'], ['ios', 'iPhone']], D.voiceEngine === 'ios' ? 'ios' : 'rec', (v) => { Settings.set('voiceEngine', v); setVoiceEngine(v); testVoice(); }), 'Grabada (recomendada): suena siempre, más alta y también con el iPhone en silencio'),
+      row('Probar voz', h('button', { class: 'btn small primary', onclick: () => testVoice() }, 'Probar'), 'Si no oyes nada: sube el volumen con los botones laterales'),
     ),
     h('div', { class: 'section' }, 'Datos'),
     h('div', { class: 'list' },
@@ -488,10 +490,26 @@ function splash() {
   setTimeout(() => el.remove(), 2400);
 }
 
+// Prueba de voz (desde un toque: así iOS deja sonar el audio)
+function testVoice() {
+  unlockAudio();
+  setVoice(true);
+  const go = () => {
+    const ok = say('Prueba de voz. Lista. Hierro 7, a 140 metros. Golpea.', { interrupt: true });
+    setTimeout(() => {
+      const i = voiceInfo();
+      toast(ok ? `Voz ${i.engine === 'ios' ? 'del iPhone' : 'grabada'} · audio ${i.ctx}${i.session !== 'n/d' ? ' · ' + i.session : ''}` : 'La voz está desactivada', 2600);
+    }, 400);
+    if (!Settings.data.voice) setVoice(false);
+  };
+  loadVoz().then(go, go);
+}
+
 // ── Arranque ──
 function boot() {
   splash();
   setVoice(Settings.data.voice);
+  setVoiceEngine(Settings.data.voiceEngine);
   setSoundEnabled(Settings.data.sound);
   // en cada toque: iOS suspende el audio al salir de la app y hay que reanudarlo
   document.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
