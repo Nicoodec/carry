@@ -515,10 +515,18 @@ export class ShotDetector {
       const W = x1 - x0 + 1, H = y1 - y0 + 1;
       if (W < 4 || H < 4) continue;
       // diferencia positiva (algo blanco que no estaba) suavizada 3×3
+      // exposición automática: entre dos fotogramas toda la imagen puede subir o bajar un poco
+      // (el iPhone reajusta al moverse el jugador). Se resta ese cambio global (mediana).
+      let off = 0;
+      {
+        const smp = [];
+        for (let y = y0; y <= y1; y += 9) { const ro = y * w; for (let x = x0; x <= x1; x += 9) smp.push(f.luma[ro + x] - ref.luma[ro + x]); }
+        if (smp.length > 40 && !this.cfg.noExpComp) { smp.sort((p, q) => p - q); off = smp[smp.length >> 1]; if (Math.abs(off) < 1) off = 0; }
+      }
       const diff = new Int16Array(W * H);
       for (let y = y0; y <= y1; y++) {
         const ro = y * w, rr = (y - y0) * W - x0;
-        for (let x = x0; x <= x1; x++) diff[rr + x] = f.luma[ro + x] - ref.luma[ro + x];
+        for (let x = x0; x <= x1; x++) diff[rr + x] = f.luma[ro + x] - ref.luma[ro + x] - off;
       }
       const sm = rad === 1 ? box3(diff, W, H) : boxN(diff, W, H, rad);
       const mask = new Uint8Array(W * H);
@@ -677,7 +685,16 @@ export class ShotDetector {
     // estela demasiado tenue (se ve < 30 % de la luz de la bola): su posición no es fiable
     const weak = detections.filter((d) => d.massRatio < 0.3).length;
     if (weak * 2 >= detections.length) return reject('weak', 'La bola se veía demasiado tenue para medirla bien', 'La bola casi no se ve. Necesito más luz. Repite el golpe.');
-    if (heavy * 2 > detections.length) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
+    // ¿mucha luz para ser la bola? Puede ser la bola saliendo de la SOMBRA del jugador al sol
+    // (brilla 2–3 veces más que quieta). La física decide: la bola sale al menos un 20 % más
+    // rápida que la cabeza del palo; lo que va a la velocidad del palo es el palo.
+    let outrunsClub = false;
+    if (heavy * 2 > detections.length && clubSpeedPx > 0 && detections.length >= 2) {
+      const a0 = detections[0], z0 = detections[detections.length - 1];
+      const vTrack = Math.hypot(z0.x - a0.x, z0.y - a0.y) / Math.max(1e-3, z0.t - a0.t);
+      outrunsClub = vTrack > clubSpeedPx * 1.2 && detections.every((d) => d.massRatio < 3.2);
+    }
+    if (heavy * 2 > detections.length && !outrunsClub) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
     // bola + palo pegados en un mismo punto (justo tras el impacto): la bola es la parte DELANTERA.
     // Se recoloca ese punto con su borde delantero y la longitud de estela de los puntos limpios.
     const light = detections.filter((d) => d.massRatio <= 1.6);

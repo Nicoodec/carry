@@ -275,6 +275,6 @@ export function sfxBeep() {
   const t = ac.currentTime + 0.01;
   const o = ac.createOscillator(), g = ac.createGain();
   o.frequency.value = 1320; o.type = 'sine';
-  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.55, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
   o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + 0.2);
 }

@@ -254,7 +254,7 @@ export class Preflight {
     if (st.motion > 9) add('still', 'warn', 'Estabilidad', 'Algo se mueve mucho en la imagen (¿trípode suelto?)', 'Algo se mueve en la imagen. Revisa el trípode.');
     else add('still', 'ok', 'Estabilidad', 'Imagen estable');
     // 9. sonido
-    add('sound', 'ok', 'Voz y sonido', 'Sube el volumen. El interruptor de silencio apaga los efectos (la voz no)');
+    add('sound', 'ok', 'Voz y sonido', 'Sube el volumen con los botones laterales. La voz suena también en modo silencio');
     return items;
   }
 

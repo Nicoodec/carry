@@ -126,7 +126,7 @@ export function renderGuide(el, nav, back = 'home') {
           ['Pulsa ', B('Compartir'), ' (cuadrado con flecha) › ', B('Añadir a pantalla de inicio'), '.'],
           ['Ábrela siempre desde el icono de ', B('CARRY'), ': pantalla completa y funciona sin conexión.'],
           ['Cuando pida ', B('cámara'), ' y ', B('movimiento'), ', pulsa Permitir. Para que no pregunte cada vez: Ajustes › Apps › Safari › Cámara › Permitir.']),
-        TIP('Sube el volumen: la app te habla. El interruptor de silencio apaga los efectos, la voz normalmente sigue sonando.'),
+        TIP('Sube el volumen: la app te habla, también con el iPhone en silencio. Pruébalo en Ajustes › Sonido › Probar voz.'),
       ])),
 
     sec('tripode',

@@ -7,7 +7,7 @@ import { Settings, Shots, newId } from './state.js';
 import { shotFromMeasurement, storableShot } from './shotcalc.js';
 import { modal, toast, tiles, seg, toggle, row, select, icon, sideFmt, countUp } from './ui.js';
 import { drawSide, drawTop, clubColor } from './charts.js';
-import { say, sfxStrike, unlockAudio, sfxBeep, isSpeaking } from './audio.js';
+import { say, sfxStrike, unlockAudio, sfxBeep, isSpeaking, setVoice } from './audio.js';
 import { CLUB_IDS, clubById } from './clubs.js';
 import { Rig, KIND_FOV, classify } from './rig.js';
 import { Preflight, chooseCameraWizard } from './preflight.js';
@@ -18,8 +18,8 @@ import { Recorder } from './recorder.js';
 // Habla sin repetirse: un mensaje nuevo se dice cuando lleva un momento estable;
 // el mismo se repite cada pocos segundos si sigue sin arreglarse
 export class VoiceGate {
-  constructor() { this.last = ''; this.lastT = 0; this.cand = ''; this.candT = 0; this.okSaid = false; }
-  reset() { this.okSaid = false; this.last = ''; }
+  constructor() { this.last = ''; this.lastT = 0; this.cand = ''; this.candT = 0; this.okSaid = false; this.rep = 0; }
+  reset() { this.okSaid = false; this.last = ''; this.rep = 0; }
   push(text, isOk, once) {
     if (!text) return;
     const now = performance.now();
@@ -29,7 +29,10 @@ export class VoiceGate {
     if (isOk) { if (!this.okSaid && say(text, { interrupt: false })) { this.okSaid = true; this.last = text; this.lastT = now; } return; }
     this.okSaid = false;
     if (once && text === this.last) return;
-    if ((text !== this.last || now - this.lastT > 8000) && say(text, { interrupt: false })) { this.last = text; this.lastT = now; }
+    // el mismo aviso se repite cada vez más espaciado (8 s, 20 s, 45 s…): no dar la lata
+    // mientras vas a por otra bola
+    const gap = text === this.last ? [8000, 20000, 45000, 90000][Math.min(3, this.rep - 1)] : 0;
+    if ((text !== this.last || now - this.lastT > gap) && say(text, { interrupt: false })) { this.rep = text === this.last ? this.rep + 1 : 1; this.last = text; this.lastT = now; }
   }
 }
 
@@ -102,7 +105,12 @@ export async function startRigTracker(video, opts = {}) {
   tracker.detector.armedFn = () => tracker.arm.armed;
   // grabar cada golpe (leído o descartado) para poder revisarlo
   // (un poco después del impacto, para no dar tirones justo cuando sale la bola en pantalla)
-  if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => { setTimeout(() => Recorder.save(T, m), 1500); };
+  // (los "solo se movió la bola" se guardan pocos: que no echen a los golpes de verdad)
+  let quietRec = 0;
+  if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => {
+    if (m && !m.ok && m.rejected && !m.fast && !m.loud && ++quietRec > 5) return;
+    setTimeout(() => Recorder.save(T, m), 1500);
+  };
   // la bola siempre está en el mismo sitio: empezar a buscarla en su zona guardada
   if (rig.ballZone) {
     const apply = () => {
@@ -430,7 +438,7 @@ export class LaunchMonitor {
         row('Fotogramas por segundo', seg([[30, '30'], [60, '60'], [120, '120']], D.fps, (v) => Settings.set('fps', +v)), 'Safari suele limitar a 60 fps en directo'),
         row('Resolución de análisis', seg([[640, 'Rápida'], [960, 'Media'], [1280, 'Alta']], D.workW, (v) => { Settings.set('workW', +v); if (this.tracker) this.tracker.workW = +v; })),
         row('Estimar dirección (experimental)', toggle(D.estimateHLA, (v) => { Settings.set('estimateHLA', v); if (this.tracker) this.tracker.detector.cfg.estimateHLA = v; }), 'Por el cambio de tamaño aparente de la bola'),
-        row('Voz con resultados', toggle(D.voice, (v) => Settings.set('voice', v))),
+        row('Voz con resultados', toggle(D.voice, (v) => { Settings.set('voice', v); setVoice(v); })),
         row('Linterna', toggle(false, (v) => this.tracker?.setTorch(v).then((ok) => !ok && toast('Esta cámara no tiene linterna')))),
       ),
       h('div', { class: 'section' }, 'Cámara específica'),

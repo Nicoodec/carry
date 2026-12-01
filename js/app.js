@@ -13,6 +13,7 @@ import { renderDiag } from './diag.js';
 import { HomeHero, holeOfTheDay } from './hero.js';
 import { courseThumb } from './thumbs.js';
 import { PlayMode, PCOLORS } from './play.js';
+import { Recorder } from './recorder.js';
 import { modal, toast, seg, toggle, row, select, icon } from './ui.js';
 import { unlockAudio, setVoice, setSoundEnabled, sfxUI, setVoiceEngine, say, loadVoz, voiceInfo } from './audio.js';
 import { drawSide, drawTop, clubColor } from './charts.js';
@@ -111,6 +112,7 @@ function renderHome(el) {
   const tile = (cls, ic, title, sub, onclick) => h('button', { class: 'mtile ' + cls, onclick }, h('span', { class: 'mt-ic' }, icon(ic)), h('b', {}, title), h('small', {}, sub));
   const rowLink = (ic, title, sub, onclick) => h('button', { class: 'linkrow', onclick }, h('span', { class: 'lr-ic' }, icon(ic)), h('span', { class: 'lr-t' }, title, sub ? h('small', {}, sub) : null), icon('chev', 'lr-chev'));
 
+  const recRow = h('span', { style: 'display:none' });
   const body = h('div', { class: 'home-body' },
     h('button', { class: 'rigchip' + (rigOk ? ' ok' : ''), onclick: () => nav('setup') },
       h('i', { class: 'dot' }),
@@ -126,10 +128,19 @@ function renderHome(el) {
     h('div', { class: 'linklist' },
       rowLink('tripod', 'Preparar cámara y trípode', rigOk ? 'Repite si mueves el trípode' : 'Solo la primera vez · guiado por voz', () => nav('setup')),
       rowLink('book', 'Cómo usar CARRY', 'Paso a paso, con dibujos', () => nav('guide')),
-      rowLink('download', 'Instalar en el iPhone', 'Pantalla completa y sin conexión', () => showInstallHelp())),
+      rowLink('download', 'Instalar en el iPhone', 'Pantalla completa y sin conexión', () => showInstallHelp()),
+      recRow),
     h('footer', { class: 'home-foot2' }, h('span', { class: 'mark sm' }), 'CARRY · Launch monitor y simulador par 3'),
   );
   const page = h('div', { class: 'home2' }, hero, body);
+  // golpes grabados: mandármelos es lo que más mejora la lectura con tus golpes reales
+  Recorder.count().then((n) => {
+    if (!n || !recRow.isConnected) return;
+    recRow.replaceWith(rowLink('spark', `Enviar ${n} golpe${n === 1 ? '' : 's'} grabado${n === 1 ? '' : 's'}`, 'Mándame el archivo y afino la lectura con tus golpes', async () => {
+      const r = await Recorder.share();
+      toast(r === 'shared' ? 'Enviado. ¡Gracias!' : r === 'downloaded' ? 'Archivo guardado en Descargas' : r === 'empty' ? 'No hay golpes grabados' : 'Cancelado', 2400);
+    }));
+  });
   el.append(page);
   // entrada escalonada
   [...body.children].forEach((c, i) => { c.style.animationDelay = `${120 + i * 60}ms`; c.classList.add('rise'); });

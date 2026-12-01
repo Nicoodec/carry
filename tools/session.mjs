@@ -17,7 +17,7 @@ export function session(cond, seed, nShots = 10, opts = {}) {
   const sc = makeScene(seed, cond);
   sc.fastNoise = true;
   const b = sc.ball;
-  const det = new ShotDetector({ targetDir: 'right' });
+  const det = new ShotDetector({ targetDir: 'right', noExpComp: !!process.env.NOCOMP });
   if (opts.zone !== false) { const R = cond.ballR; det.cfg.hitZone = { x0: b.x - R * 6, x1: b.x + R * 6, y0: b.y - R * 4, y1: b.y + R * 3 }; det.cfg.expR = R; }
   const T = { detector: det, canvas: { width: W, height: H } };
   const A = new ArmWatcher(T);
@@ -82,6 +82,23 @@ export function session(cond, seed, nShots = 10, opts = {}) {
         f.rgba.data[q] *= m; f.rgba.data[q + 1] *= m; f.rgba.data[q + 2] *= m;
       }
     }
+    if (opts.walker) {
+      // campo de prácticas: gente caminando al fondo, por donde cruza la bola (camiseta clara)
+      for (let wk = 0; wk < 2; wk++) {
+        const wx = ((tt * (60 + wk * 35) + wk * 400) % (W + 200)) - 100, wy = sc.horizon - 150 + wk * 40;
+        for (let y = Math.max(0, wy | 0); y < Math.min(H, wy + 120); y++) for (let x = Math.max(0, wx | 0); x < Math.min(W, wx + 26); x++) {
+          const j = y * W + x, q = j * 4, top = y < wy + 50;
+          const R = top ? 200 : 40, G = top ? 190 : 45, B = top ? 175 : 60;
+          f.luma[j] = (R * 77 + G * 150 + B * 29) >> 8; f.rgba.data[q] = R; f.rgba.data[q + 1] = G; f.rgba.data[q + 2] = B;
+        }
+      }
+    }
+    if (opts.ae) {
+      // exposición automática del iPhone: durante el swing la imagen sube o baja un 6–10 %
+      const p = k >= 0 ? plan[k] : null;
+      const g = p && tt > p.tTake && tt < p.tImp + 0.4 ? 1 + opts.ae * Math.sin((tt - p.tTake) * 7) : 1;
+      if (g !== 1) for (let j = 0; j < f.luma.length; j++) { f.luma[j] = Math.min(255, f.luma[j] * g); const q = j * 4; f.rgba.data[q] *= g; f.rgba.data[q + 1] *= g; f.rgba.data[q + 2] *= g; }
+    }
     const r = det.push(f);
     A.update(f);
     if (opts.trace && tt > opts.trace[0] && tt < opts.trace[1]) {
@@ -118,7 +135,7 @@ if (process.argv[1] && process.argv[1].endsWith('session.mjs')) {
     if (only && only !== name) continue;
     const cnt = {}; const errs = []; let fant = [];
     for (let s = 0; s < (+process.env.SEEDS || 3); s++) {
-      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
+      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
       out.forEach((o, i) => { cnt[o.res] = (cnt[o.res] || 0) + 1; if (o.err != null) errs.push(o.err); if (process.env.V2 && o.res !== 'leído') console.log('   golpe', i, o.res, o.code || '', JSON.stringify({ gap: +plan[i].gap.toFixed(2), sh: +plan[i].shadow.toFixed(2), addr: +(plan[i].tTake - plan[i].place).toFixed(2) })); });
       fant = fant.concat(out.fantasmas || []);
       for (const k in cnt) tot[k] = tot[k];

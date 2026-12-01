@@ -21,6 +21,16 @@ const P = [
   'Trasera ultra gran angular 0,5×', ['Trasera ultra gran angular cero coma cinco'], 'Trasera principal 1×', ['Trasera principal uno'],
   'Teleobjetivo', 'Delantera (selfie)', ['Delantera'], 'Trasera automática', 'cámara',
   'Prueba de voz', 'Así sonará cada aviso', 'Voz activada',
+  // preparación
+  'La cámara no envía imagen', 'La cámara va a', 'Con más luz irá a sesenta', 'La cámara va demasiado lenta',
+  'Marca en la pantalla la zona donde pondrás la bola', 'La bola se ve con poca luz', 'Ilumínala un poco más',
+  'El móvil está torcido', 'Endereza el trípode', 'El móvil está inclinado hacia arriba', 'El móvil está inclinado hacia abajo', 'Ponlo vertical',
+  'No veo la bola', 'Colócala dentro de la zona', 'Colócala en la zona marcada', 'La bola se ve muy pequeña', 'Acerca el trípode',
+  'El trípode está un poco lejos', 'Acércalo medio metro', 'El trípode está muy cerca', 'Aléjalo un poco',
+  'Coloca la bola más atrás, más lejos del objetivo', 'Retrasa la bola un poco, alejándola del objetivo', 'Adelanta la bola un poco hacia el objetivo',
+  'La bola está muy arriba', 'Baja un poco el móvil', 'La bola está muy abajo', 'Sube un poco el móvil',
+  'Hay poco contraste', 'Pon algo oscuro detrás de la bola', 'La bola no destaca del fondo', 'Algo se mueve en la imagen', 'Revisa el trípode',
+  'Empezamos', 'Todo listo', 'Recto',
   // juego
   'Hoyo', 'metros', 'yardas', 'grados', 'kilómetros por hora', 'millas', 'Carry', 'Total', 'Velocidad', 'Salida', 'Putt', 'Rodaría',
   'Quedan', 'En green', 'Antegreen', 'Búnker', 'Rough', 'Rough alto', 'Primer corte', 'Calle', 'Arena', 'a', 'A', 'Agua', 'Fuera de límites', 'Fuera',
