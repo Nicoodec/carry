@@ -237,7 +237,8 @@ export function say(text, { interrupt = true } = {}) {
   unstick();
   if (!interrupt && (vozBusy() || synthBusy())) return false;
   // 1) voz grabada
-  if (engine === 'rec' && ac && vozIdx) {
+  if (engine === 'rec' && ac && ac.state !== 'running') { try { ac.resume(); } catch {} }
+  if (engine === 'rec' && ac && vozIdx && ac.state === 'running') {
     const seq = plan(text, hasClip);
     if (seq && seq.length) {
       if (interrupt) { vozStop(); if (synthBusy()) { try { speechSynthesis.cancel(); } catch {} } }

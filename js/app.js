@@ -386,7 +386,7 @@ function renderSettings(el) {
     h('div', { class: 'list' },
       row('Diagnóstico de cámara', h('button', { class: 'btn small primary', onclick: () => nav('diag') }, 'Abrir'), 'Ver qué ve el iPhone, copiar un informe y enviar los golpes grabados'),
       row('Armar cada golpe', seg([['auto', 'Automático'], ['off', 'Siempre']], Settings.data.armMode === 'off' ? 'off' : 'auto', (v) => Settings.set('armMode', v)), 'Automático (recomendado): lista cuando la bola lleva un segundo quieta'),
-      row('Grabar golpes', toggle(Settings.data.recordShots !== false, (v) => Settings.set('recordShots', v)), 'Guarda los fotogramas de los últimos 30 golpes para poder revisarlos y mejorar la lectura'),
+      row('Grabar golpes', toggle(Settings.data.recordShots !== false, (v) => Settings.set('recordShots', v)), 'Guarda los fotogramas de los últimos 60 golpes para poder revisarlos y mejorar la lectura'),
       row('Exportar todos los golpes (CSV)', h('button', { class: 'btn small', onclick: () => exportCSV(Shots.all()) }, 'Exportar')),
       row('Borrar golpes guardados', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Borrar todos los golpes guardados?')) { Shots.clear(); toast('Golpes borrados'); } } }, 'Borrar')),
       row('Restablecer ajustes', h('button', { class: 'btn small', onclick: () => { if (confirm('¿Restablecer todos los ajustes?')) { Settings.reset(); renderSettings(el); } } }, 'Restablecer')),

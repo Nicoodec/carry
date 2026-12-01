@@ -5,7 +5,7 @@
 //  Formato .carryrec: "CARRYREC1" + uint32 (tamaño cabecera) + cabecera JSON
 //  + las imágenes JPEG seguidas (tamaños en la cabecera).
 // ─────────────────────────────────────────────────────────────
-const DBN = 'carry-rec', ST = 'shots', MAX = 30;
+const DBN = 'carry-rec', ST = 'shots', MAX = 60;
 let dbp = null;
 function db() {
   if (dbp) return dbp;
@@ -27,7 +27,7 @@ const tx = async (mode, fn) => {
   });
 };
 
-const toBlob = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.93));
+const toBlob = (cv) => new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88));
 
 export const Recorder = {
   busy: false,

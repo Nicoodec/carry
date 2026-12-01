@@ -205,7 +205,7 @@ export function renderGuide(el, nav, back = 'home') {
             ['¿Puedo golpear mientras la bola aún vuela en la pantalla?', 'Sí. El golpe se guarda (oirás “Golpe recibido”), la animación se acelera y se juega en cuanto acaba. Tampoco hace falta esperar al “Lista”: si golpeas antes, se lee igual.'],
             ['No lee el golpe', 'Más luz, fondo oscuro detrás de la bola y la bola en el primer tercio de la imagen. En ··· › “Ver última lectura de la cámara” verás exactamente qué vio el iPhone.'],
             ['Dice “No lo he leído, repite”', 'La app solo acepta un golpe si ve la bola en vuelo al menos dos veces en línea recta y con una velocidad posible. Si no, lo descarta en vez de inventarse la distancia. Más luz (el iPhone sube a 60 fps), cámara trasera 0,5× y la bola en el primer tercio de la imagen.'],
-            ['Una distancia sale mal', 'Ajustes › Diagnóstico de cámara › “Enviar golpes grabados”. Se guardan los fotogramas de tus últimos 30 golpes: mándame el archivo .carryrec y afino la lectura con tus golpes reales.'],
+            ['Una distancia sale mal', 'Ajustes › Diagnóstico de cámara › “Enviar golpes grabados”. Se guardan los fotogramas de tus últimos 60 golpes: mándame el archivo .carryrec y afino la lectura con tus golpes reales.'],
             ['La pantalla se apaga sola', 'CARRY pide mantenerla encendida (toca la pantalla una vez al empezar). Si aun así se apaga: Ajustes › Pantalla y brillo › Bloqueo automático › Nunca mientras juegas.'],
             ['Quiero mandarte un fallo', 'Ajustes › Diagnóstico de cámara › Copiar informe, y pégalo en el chat.'],
             ['Dice que el trípode se ha movido', 'Déjalo como estaba o repite “Preparar cámara y trípode” para guardar la nueva posición.'],

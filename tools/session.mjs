@@ -17,8 +17,8 @@ export function session(cond, seed, nShots = 10, opts = {}) {
   const sc = makeScene(seed, cond);
   sc.fastNoise = true;
   const b = sc.ball;
-  const det = new ShotDetector({ targetDir: 'right', noExpComp: !!process.env.NOCOMP });
-  if (opts.zone !== false) { const R = cond.ballR; det.cfg.hitZone = { x0: b.x - R * 6, x1: b.x + R * 6, y0: b.y - R * 4, y1: b.y + R * 3 }; det.cfg.expR = R; }
+  const det = new ShotDetector({ targetDir: opts.mirror ? 'left' : 'right', noExpComp: !!process.env.NOCOMP });
+  if (opts.zone !== false) { const R = cond.ballR; const bx = opts.mirror ? W - 1 - b.x : b.x; det.cfg.hitZone = { x0: bx - R * 6, x1: bx + R * 6, y0: b.y - R * 4, y1: b.y + R * 3 }; det.cfg.expR = R; }
   const T = { detector: det, canvas: { width: W, height: H } };
   const A = new ArmWatcher(T);
   det.armedFn = () => A.armed;
@@ -93,6 +93,15 @@ export function session(cond, seed, nShots = 10, opts = {}) {
         }
       }
     }
+    if (opts.mirror) {
+      // trípode al otro lado: la bola sale hacia la izquierda de la imagen
+      const L = f.luma, D = f.rgba.data;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W >> 1; x++) {
+        const a = y * W + x, z = y * W + W - 1 - x;
+        const t = L[a]; L[a] = L[z]; L[z] = t;
+        for (let c = 0; c < 4; c++) { const u = D[a * 4 + c]; D[a * 4 + c] = D[z * 4 + c]; D[z * 4 + c] = u; }
+      }
+    }
     if (opts.ae) {
       // exposición automática del iPhone: durante el swing la imagen sube o baja un 6–10 %
       const p = k >= 0 ? plan[k] : null;
@@ -135,7 +144,7 @@ if (process.argv[1] && process.argv[1].endsWith('session.mjs')) {
     if (only && only !== name) continue;
     const cnt = {}; const errs = []; let fant = [];
     for (let s = 0; s < (+process.env.SEEDS || 3); s++) {
-      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
+      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { mirror: !!process.env.MIRROR, walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
       out.forEach((o, i) => { cnt[o.res] = (cnt[o.res] || 0) + 1; if (o.err != null) errs.push(o.err); if (process.env.V3 && o.err != null && o.err > 2) console.log('   ERR', i, o.err.toFixed(1) + '%', JSON.stringify({ sp: +plan[i].speed.toFixed(1), vla: +plan[i].vla.toFixed(1) })); if (process.env.V2 && o.res !== 'leído') console.log('   golpe', i, o.res, o.code || '', JSON.stringify({ gap: +plan[i].gap.toFixed(2), sh: +plan[i].shadow.toFixed(2), addr: +(plan[i].tTake - plan[i].place).toFixed(2) })); });
       fant = fant.concat(out.fantasmas || []);
       for (const k in cnt) tot[k] = tot[k];

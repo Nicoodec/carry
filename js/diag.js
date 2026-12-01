@@ -38,7 +38,7 @@ export function renderDiag(el, nav) {
       h('button', { class: 'btn', onclick: () => tracker && tracker.recover() }, 'Reiniciar cámara'),
     ),
     h('div', { class: 'section' }, 'Golpes grabados'),
-    h('p', { class: 'small muted' }, 'La app guarda los fotogramas de tus últimos 30 golpes (leídos o descartados). Envíalos (AirDrop, correo, WhatsApp o Archivos) y pásame el archivo .carryrec: así afino la lectura con tus golpes reales.'),
+    h('p', { class: 'small muted' }, 'La app guarda los fotogramas de tus últimos 60 golpes (leídos o descartados). Envíalos (AirDrop, correo, WhatsApp o Archivos) y pásame el archivo .carryrec: así afino la lectura con tus golpes reales.'),
     h('div', { class: 'flex', style: 'flex-wrap:wrap' },
       recBtn,
       h('button', { class: 'btn', onclick: async () => { await Recorder.clear(); updRec(); toast('Grabaciones borradas'); } }, 'Borrar grabaciones'),
