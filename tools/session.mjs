@@ -17,7 +17,7 @@ export function session(cond, seed, nShots = 10, opts = {}) {
   const sc = makeScene(seed, cond);
   sc.fastNoise = true;
   const b = sc.ball;
-  const det = new ShotDetector({ targetDir: opts.mirror ? 'left' : 'right', noExpComp: !!process.env.NOCOMP });
+  const det = new ShotDetector({ targetDir: (opts.mirror ? 'left' : 'right') === (opts.wrongDir ? 'left' : 'right') ? 'right' : 'left', noExpComp: !!process.env.NOCOMP });
   if (opts.zone !== false) { const R = cond.ballR; const bx = opts.mirror ? W - 1 - b.x : b.x; det.cfg.hitZone = { x0: bx - R * 6, x1: bx + R * 6, y0: b.y - R * 4, y1: b.y + R * 3 }; det.cfg.expR = R; }
   const T = { detector: det, canvas: { width: W, height: H } };
   const A = new ArmWatcher(T);
@@ -46,7 +46,7 @@ export function session(cond, seed, nShots = 10, opts = {}) {
     if (k >= 0) {
       const p = plan[k];
       const pxs = (p.speed * 1000) / mmPerPx, a = (p.vla * Math.PI) / 180;
-      const addrX = b.x - b.r - p.gap * b.r - 14;
+      const addrX = b.x - b.r - p.gap * b.r - 14 * b.r / 8;
       if (tt < p.tImp) {
         // bola rodando los primeros 0,3 s (empujada con el palo) y luego quieta
         const roll = Math.max(0, 1 - (tt - p.place) / 0.3);
@@ -115,6 +115,7 @@ export function session(cond, seed, nShots = 10, opts = {}) {
       if (key !== session._k) console.log(`      ${tt.toFixed(2)} ${key} ${r.presence != null ? 'pres ' + r.presence.toFixed(2) : ''} ${det.cand ? 'cand ' + det.cand.x.toFixed(1) + ',' + det.cand.y.toFixed(1) + ' r' + det.cand.r.toFixed(1) : ''} ${det.ball ? 'ball ' + det.ball.x.toFixed(1) + ',' + det.ball.y.toFixed(1) : ''} ${r.shot ? (r.shot.code || r.shot.reason) + ' det' + (r.shot.detections?.length ?? '') : ''} armed=${A.armed}`);
       session._k = key;
     }
+    if (r.shot && r.shot.flipped) { det.cfg.targetDir = r.shot.flipped; (out.flips ||= []).push(tt.toFixed(2)); }
     if (r.event === 'shot' || r.event === 'miss' || r.event === 'moved') {
       A.consume?.();
       // ¿a qué golpe corresponde?
@@ -138,15 +139,24 @@ if (process.argv[1] && process.argv[1].endsWith('session.mjs')) {
     lejos: { light: 0.9, noise: 5, exposure: 1 / 500, fps: 60, ballR: 5 },
     '30fps': { light: 0.9, noise: 5, exposure: 1 / 500, fps: 30, ballR: 7 },
   };
+  if (process.env.EXTRA) {
+    for (const k of Object.keys(CONDS)) delete CONDS[k];
+    Object.assign(CONDS, {
+      cerca: { light: 1.0, noise: 4, exposure: 1 / 800, fps: 60, ballR: 13 },
+      muylejos: { light: 1.0, noise: 4, exposure: 1 / 800, fps: 60, ballR: 4 },
+      '120fps': { light: 1.1, noise: 5, exposure: 1 / 1000, fps: 120, ballR: 7 },
+      '120lejos': { light: 1.1, noise: 5, exposure: 1 / 1000, fps: 120, ballR: 5 },
+    });
+  }
   const only = process.env.ONLY;
   const tot = {};
   for (const [name, c] of Object.entries(CONDS)) {
     if (only && only !== name) continue;
     const cnt = {}; const errs = []; let fant = [];
     for (let s = 0; s < (+process.env.SEEDS || 3); s++) {
-      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { mirror: !!process.env.MIRROR, walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
+      const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { wrongDir: !!process.env.WRONGDIR, mirror: !!process.env.MIRROR, walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
       out.forEach((o, i) => { cnt[o.res] = (cnt[o.res] || 0) + 1; if (o.err != null) errs.push(o.err); if (process.env.V3 && o.err != null && o.err > 2) console.log('   ERR', i, o.err.toFixed(1) + '%', JSON.stringify({ sp: +plan[i].speed.toFixed(1), vla: +plan[i].vla.toFixed(1) })); if (process.env.V2 && o.res !== 'leído') console.log('   golpe', i, o.res, o.code || '', JSON.stringify({ gap: +plan[i].gap.toFixed(2), sh: +plan[i].shadow.toFixed(2), addr: +(plan[i].tTake - plan[i].place).toFixed(2) })); });
-      fant = fant.concat(out.fantasmas || []);
+      fant = fant.concat(out.fantasmas || []); if (out.flips) console.log('   CAMBIOS DE DIRECCIÓN', out.flips.join(', '));
       for (const k in cnt) tot[k] = tot[k];
     }
     const n = Object.values(cnt).reduce((a, x) => a + x, 0);

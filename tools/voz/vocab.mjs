@@ -20,7 +20,7 @@ const P = [
   'Empezamos, aunque hay algo que revisar', 'A jugar', 'Probando las cámaras', 'La mejor es la', 'fotogramas por segundo',
   'Trasera ultra gran angular 0,5×', ['Trasera ultra gran angular cero coma cinco'], 'Trasera principal 1×', ['Trasera principal uno'],
   'Teleobjetivo', 'Delantera (selfie)', ['Delantera'], 'Trasera automática', 'cámara',
-  'Prueba de voz', 'Así sonará cada aviso', 'Voz activada',
+  'Prueba de voz', 'Así sonará cada aviso', 'Voz activada', 'He corregido la dirección de salida', 'Veo muy poco recorrido de la bola', 'Aleja el trípode o usa la cámara cero coma cinco',
   // preparación
   'La cámara no envía imagen', 'La cámara va a', 'Con más luz irá a sesenta', 'La cámara va demasiado lenta',
   'Marca en la pantalla la zona donde pondrás la bola', 'La bola se ve con poca luz', 'Ilumínala un poco más',

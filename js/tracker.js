@@ -70,6 +70,7 @@ export class ShotDetector {
         } else { this.cand = b; this.stableCount = 0; }
         if (this.stableCount > 12) {
           this.ball = { ...this.cand };
+          this._odd = null;
           this.lastBallPos = { x: this.ball.x, y: this.ball.y };
           this.state = 'ready';
           this.absentCount = 0;
@@ -93,6 +94,22 @@ export class ShotDetector {
             this.ball.x += (m.x - this.ball.x) * k; this.ball.y += (m.y - this.ball.y) * k;
             if (m.contrast > 0) this.ball.contrast += (m.contrast - this.ball.contrast) * k;
             this.ball.samples = (this.ball.samples || 13) + 1;
+            this._odd = null;
+          } else if (m && !m.attached && Math.abs(m.r - this.ball.r) < this.ball.r * 0.4 && Math.hypot(m.x - this.ball.x, m.y - this.ball.y) < this.ball.r * 0.8) {
+            // la primera medida pudo salir mal (palo apoyado pegado a la bola al fijarla):
+            // si 6 medidas seguidas coinciden entre sí y no con la fijada, mandan ellas
+            const o = (this._odd ||= []);
+            o.push(m);
+            if (o.length >= 6) {
+              const rs = o.map((q) => q.r).sort((p2, q2) => p2 - q2), rm = rs[rs.length >> 1];
+              if (rs[rs.length - 1] - rs[0] < rm * 0.08) {
+                this.ball.r = rm;
+                this.ball.x = o.reduce((a2, q) => a2 + q.x, 0) / o.length; this.ball.y = o.reduce((a2, q) => a2 + q.y, 0) / o.length;
+                const cs = o.map((q) => q.contrast).filter((c) => c > 0); if (cs.length) this.ball.contrast = cs.reduce((a2, c) => a2 + c, 0) / cs.length;
+                this.ball.samples = 13; this.ball.out0 = null;
+              }
+              this._odd = null;
+            }
           }
         }
       }
@@ -464,6 +481,19 @@ export class ShotDetector {
   // quieta: se busca por diferencia con la imagen de antes del golpe. El palo
   // también se mueve, pero la bola siempre va por delante tras el impacto.
   analyze() {
+    const r = this.analyzeDir();
+    // ¿trípode al otro lado y la dirección de salida al revés? Sin esto no se leería NINGÚN
+    // golpe. Si hacia el otro lado hay una bola en vuelo clarísima, era eso.
+    if (r && !r.ok && r.rejected && !this.cfg.noFlip && ['nofly', 'single', 'weak', 'incoherent', 'club'].includes(r.code)) {
+      const d0 = this.cfg.targetDir, d1 = d0 === 'right' ? 'left' : 'right';
+      this.cfg.targetDir = d1;
+      let f = null;
+      try { f = this.analyzeDir(); } finally { this.cfg.targetDir = d0; }
+      if (f && f.ok && f.detections.length >= 2 && f.confidence >= 0.7 && !f.sensitive) { f.flipped = d1; return f; }
+    }
+    return r;
+  }
+  analyzeDir() {
     const r = this.analyzeOnce({});
     // con poca luz la estela de la bola es tenue: segundo intento mucho más sensible
     // (promedia en una ventana del tamaño de la bola: el ruido baja ~5–9 veces, la estela no)
@@ -509,7 +539,7 @@ export class ShotDetector {
     const ballMassL = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
     // lo que YA se movía antes del impacto (gente al fondo, banderas, ramas): la bola estaba
     // quieta hasta el impacto, así que eso no puede ser ella
-    let premove = null, pmKey = '';
+    let premove = null, pmKey = '', slowSeen = false;
     const preMotion = (x0, x1, y0, y1, W, H) => {
       const key = `${x0},${x1},${y0},${y1}`;
       if (premove && key === pmKey) return premove;
@@ -570,7 +600,7 @@ export class ShotDetector {
       const list = [];
       for (const c of comps) {
         if (c.area < Math.PI * b.r * b.r * 0.22) continue;
-        if (c.premove > 0.35) continue; // ya se movía antes del golpe: no es la bola
+        if (c.premove > 0.35) { if (Math.hypot(c.x - b.x, c.y - b.y) < b.r * 10) slowSeen = true; continue; } // ya se movía antes del golpe: no es la bola
         // lo que aparece es blanco (bola); una mano o un guante de color no. Solo si el cambio es intenso:
         // en una estela muy tenue el color es puro ruido
         if (c.chroma > 0.3 && c.mass / Math.max(1, c.area) > 22) continue;
@@ -702,7 +732,7 @@ export class ShotDetector {
       const gone = z0.inn - z0.out < (a0.inn - a0.out) * 0.3;
       return same && gone;
     };
-    const reject = (code, reason, voice) => { const fv = fastest(); return { ok: false, rejected: true, code, reason, voice, fast: fv > 10, fastSpeed: fv, loud: fv <= 10 && !detections.length && vanished(), ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections }; };
+    const reject = (code, reason, voice) => { const fv = fastest(); return { ok: false, rejected: true, code, reason, voice, fast: fv > 10, fastSpeed: fv, loud: fv <= 10 && !detections.length && !slowSeen && vanished(), ball: b, fps, refFrame: ref, frames: this.post, pre: this.pre, detections }; };
     if (!detections.length) return reject('nofly', 'No vi salir la bola', 'No he visto salir la bola. Repite el golpe.');
     // ¿bola o cabeza del palo? Una estela conserva la "masa de luz" de la bola quieta (≈ π r² · contraste)
     // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.
@@ -729,6 +759,9 @@ export class ShotDetector {
       const vTrack = Math.hypot(z0.x - a0.x, z0.y - a0.y) / Math.max(1e-3, z0.t - a0.t);
       outrunsClub = vTrack > clubSpeedPx * 1.2 && detections.every((d) => d.massRatio < 3.2);
     }
+    // dos puntos, el último pesado y sin velocidad del palo para comparar: puede ser el palo
+    // persiguiendo a una bola que ya salió de la imagen. No se puede saber: repetir
+    if (detections.length === 2 && !clubSpeedPx && detections[1].massRatio > 1.6) return reject('club', 'No se distingue la bola del palo', 'He visto el palo, pero no la bola. Repite el golpe.');
     if (heavy * 2 > detections.length && !outrunsClub) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
     // bola + palo pegados en un mismo punto (justo tras el impacto): la bola es la parte DELANTERA.
     // Se recoloca ese punto con su borde delantero y la longitud de estela de los puntos limpios.
@@ -767,6 +800,12 @@ export class ShotDetector {
       const ang = angOrigin * 0.65 + angFit * 0.35;
       const sp = Math.hypot(vx, vy);
       vx = Math.cos(ang) * sp; vy = Math.sin(ang) * sp;
+      // la bola nunca sale más lenta que la cabeza del palo que la golpea (smash > 1):
+      // una "trayectoria" más lenta que el palo es el propio palo en el follow-through
+      if (clubSpeedPx > 0 && sp < clubSpeedPx * 1.1) {
+        if (detections.length === 2) { detections.length = 1; pts.length = 1; single = true; }
+        else return reject('club', 'Lo que vi iba más lento que el palo: no era la bola', 'He visto el palo, pero no la bola. Repite el golpe.');
+      }
       const plausible = t0 > tSafe - 0.004 && t0 < pts[0].t;
       conf = clamp(0.55 + 0.15 * detections.length - (plausible ? 0 : 0.3), 0.2, 0.97);
       // recta coherente: ningún punto lejos de la recta posición-tiempo
@@ -1331,6 +1370,11 @@ export class LiveTracker {
     if (this.arm) this.arm.update(frame);
     this.onUpdate(res);
     if (res.event === 'shot' || res.event === 'miss') {
+      if (res.shot && res.shot.flipped) {
+        this.detector.cfg.targetDir = res.shot.flipped;
+        this.log('dirección de salida corregida: ' + res.shot.flipped);
+        try { this.onFlip && this.onFlip(res.shot.flipped); } catch (e) { console.error(e); }
+      }
       if (this.arm) this.arm.consume();
       if (this.onRecord && res.shot && !res.shot.relocated) { try { this.onRecord(this, res.shot); } catch (e) { console.error(e); } }
       this.onShot(res.shot, res);

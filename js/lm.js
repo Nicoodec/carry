@@ -105,6 +105,8 @@ export async function startRigTracker(video, opts = {}) {
   tracker.detector.armedFn = () => tracker.arm.armed;
   // grabar cada golpe (leído o descartado) para poder revisarlo
   // (un poco después del impacto, para no dar tirones justo cuando sale la bola en pantalla)
+  // la bola salió hacia el otro lado de la imagen: guardar la dirección buena y decirlo
+  tracker.onFlip = (d) => { Settings.set('targetDir', d); toast('Dirección de salida corregida automáticamente', 3000); setTimeout(() => say('He corregido la dirección de salida.', { interrupt: false }), 3800); };
   // (los "solo se movió la bola" se guardan pocos: que no echen a los golpes de verdad)
   let quietRec = 0;
   if (Settings.data.recordShots !== false) tracker.onRecord = (T, m) => {

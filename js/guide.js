@@ -203,6 +203,7 @@ export function renderGuide(el, nav, back = 'home') {
         h('div', { class: 'gd-faq' },
           ...[
             ['¿Puedo golpear mientras la bola aún vuela en la pantalla?', 'Sí. El golpe se guarda (oirás “Golpe recibido”), la animación se acelera y se juega en cuanto acaba. Tampoco hace falta esperar al “Lista”: si golpeas antes, se lee igual.'],
+            ['Puse el trípode al otro lado', 'No pasa nada: si la bola sale hacia el lado contrario de la imagen, la app lo detecta en el primer golpe, corrige la dirección sola y te lo dice.'],
             ['No lee el golpe', 'Más luz, fondo oscuro detrás de la bola y la bola en el primer tercio de la imagen. En ··· › “Ver última lectura de la cámara” verás exactamente qué vio el iPhone.'],
             ['Dice “No lo he leído, repite”', 'La app solo acepta un golpe si ve la bola en vuelo al menos dos veces en línea recta y con una velocidad posible. Si no, lo descarta en vez de inventarse la distancia. Más luz (el iPhone sube a 60 fps), cámara trasera 0,5× y la bola en el primer tercio de la imagen.'],
             ['Una distancia sale mal', 'Ajustes › Diagnóstico de cámara › “Enviar golpes grabados”. Se guardan los fotogramas de tus últimos 60 golpes: mándame el archivo .carryrec y afino la lectura con tus golpes reales.'],

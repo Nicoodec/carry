@@ -234,7 +234,15 @@ export class Preflight {
       if (dia < 6) add('dist', 'bad', 'Distancia', `Bola muy pequeña (${dia.toFixed(1)} px). Acerca el trípode`, 'La bola se ve muy pequeña. Acerca el trípode.');
       else if (Z > 3.0) add('dist', 'warn', 'Distancia', `${Z.toFixed(1)} m: algo lejos (ideal 1,5–2,5 m)`, 'El trípode está un poco lejos. Acércalo medio metro.');
       else if (Z < 1.1) add('dist', 'warn', 'Distancia', `${Z.toFixed(1)} m: muy cerca, la bola sale enseguida de la imagen`, 'El trípode está muy cerca. Aléjalo un poco.');
-      else add('dist', 'ok', 'Distancia', `${Z.toFixed(1)} m de la bola · ${dia.toFixed(0)} px`);
+      else {
+        // ¿cuánto vuelo se ve? Para medir hacen falta al menos 2 fotogramas de la bola en el aire
+        // a 55 m/s (un hierro largo): metros visibles por delante de la bola frente a lo que avanza
+        const fpsNow = T.fpsMeas || 60;
+        const aheadM = (Settings.data.targetDir === 'right' ? w - b.x : b.x) * (BALL_R_MM / b.r) / 1000;
+        const needM = 2.2 * 55 / fpsNow;
+        if (aheadM < needM) add('dist', 'warn', 'Distancia', `Se ven ${aheadM.toFixed(1)} m de vuelo (hacen falta ${needM.toFixed(1)} a ${Math.round(fpsNow)} fps): aleja el trípode o usa la 0,5×`, 'Veo muy poco recorrido de la bola. Aleja el trípode o usa la cámara cero coma cinco.');
+        else add('dist', 'ok', 'Distancia', `${Z.toFixed(1)} m de la bola · ${dia.toFixed(0)} px · ${aheadM.toFixed(1)} m de vuelo a la vista`);
+      }
       // 6. posición en la imagen
       const fx = b.x / w, fy = b.y / hgt;
       const toTarget = Settings.data.targetDir === 'right' ? fx : 1 - fx; // 0 = lejos del objetivo

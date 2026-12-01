@@ -114,7 +114,8 @@ export function renderFrame(scene, st, t) {
     for (let k = 0; k < n; k++) {
       const f = n === 1 ? 0 : k / (n - 1) - 0.5;
       const cx = st.club.x + (st.club.blur || 0) * f;
-      for (let y = Math.max(0, st.club.y - 6 | 0); y < Math.min(H, st.club.y + 6); y++) for (let x = Math.max(0, cx - 14 | 0); x < Math.min(W, cx + 14); x++) {
+      const kc = b.r / 8; // la cabeza del palo escala con la distancia (como la bola)
+      for (let y = Math.max(0, st.club.y - 6 * kc | 0); y < Math.min(H, st.club.y + 6 * kc); y++) for (let x = Math.max(0, cx - 14 * kc | 0); x < Math.min(W, cx + 14 * kc); x++) {
         const i = (y * W + x) * 3, a = 1 / n * (n === 1 ? 1 : 1.6);
         buf[i] = buf[i] * (1 - a) + 205 * light * a; buf[i + 1] = buf[i + 1] * (1 - a) + 210 * light * a; buf[i + 2] = buf[i + 2] * (1 - a) + 215 * light * a;
       }
