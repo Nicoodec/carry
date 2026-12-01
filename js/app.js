@@ -525,6 +525,7 @@ function boot() {
   // en cada toque: iOS suspende el audio al salir de la app y hay que reanudarlo
   document.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
   document.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
+  document.addEventListener('click', unlockAudio, { capture: true, passive: true });
   // bloquear zoom por gesto
   document.addEventListener('gesturestart', (e) => e.preventDefault());
   document.addEventListener('dblclick', (e) => e.preventDefault());

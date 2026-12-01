@@ -12,18 +12,20 @@ let speechUnlocked = false;
 // modo silencio (si no, la voz y los pitidos quedan mudos sin avisar)
 function playbackSession() { try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch {} }
 playbackSession();
-export function unlockAudio() {
+export function unlockAudio(e) {
+  // iOS solo da por bueno el FINAL del toque (touchend/click), no el pointerdown
+  const late = !e || e.type !== 'pointerdown';
   playbackSession();
   // iOS pausa la voz al bloquear la pantalla o cambiar de app: reanudarla en cada toque
   if (window.speechSynthesis) { try { if (speechSynthesis.paused) speechSynthesis.resume(); unstick(); } catch {} }
   // iOS solo deja hablar tras un toque: una frase vacía dentro del toque desbloquea la voz
-  if (!speechUnlocked && window.speechSynthesis) {
+  if (!speechUnlocked && late && window.speechSynthesis) {
     try { const u = new SpeechSynthesisUtterance('.'); u.volume = 0.01; u.rate = 2; speechSynthesis.speak(u); speechUnlocked = true; } catch {}
   }
   if (ac) {
     if (ac.state === 'suspended' || ac.state === 'interrupted') ac.resume();
     // iOS solo da sonido de verdad tras reproducir algo DENTRO del toque
-    if (!ac._primed) prime();
+    if (late && (!ac._primed || ac.state !== 'running')) prime();
     return;
   }
   try {
