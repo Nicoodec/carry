@@ -507,6 +507,32 @@ export class ShotDetector {
     let prev = null;
     const cands = [];
     const ballMassL = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
+    // lo que YA se movía antes del impacto (gente al fondo, banderas, ramas): la bola estaba
+    // quieta hasta el impacto, así que eso no puede ser ella
+    let premove = null, pmKey = '';
+    const preMotion = (x0, x1, y0, y1, W, H) => {
+      const key = `${x0},${x1},${y0},${y1}`;
+      if (premove && key === pmKey) return premove;
+      pmKey = key; premove = null;
+      const A = pre[0], B = lastWithBall;
+      if (!A || A === B || B.t - A.t < 0.02) return null;
+      const thrM = Math.max(10, sigma * 4);
+      const raw = new Uint8Array(W * H);
+      const smp = [];
+      for (let y = y0; y <= y1; y += 9) { const ro = y * w; for (let x = x0; x <= x1; x += 9) smp.push(B.luma[ro + x] - A.luma[ro + x]); }
+      smp.sort((p, q) => p - q);
+      const offP = smp.length ? smp[smp.length >> 1] : 0;
+      let any = 0;
+      for (let y = y0; y <= y1; y++) { const ro = y * w, rr = (y - y0) * W - x0; for (let x = x0; x <= x1; x++) if (Math.abs(B.luma[ro + x] - A.luma[ro + x] - offP) > thrM) { raw[rr + x] = 1; any++; } }
+      if (!any) return (premove = new Uint8Array(W * H));
+      // ensanchar 3 px: los bordes de algo que se mueve se desplazan entre fotogramas
+      const out = new Uint8Array(W * H), R = 3;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (!raw[y * W + x]) continue;
+        for (let yy = Math.max(0, y - R); yy <= Math.min(H - 1, y + R); yy++) { const o = yy * W; for (let xx = Math.max(0, x - R); xx <= Math.min(W - 1, x + R); xx++) out[o + xx] = 1; }
+      }
+      return (premove = out);
+    };
     for (let fi = 0; fi < frames.length; fi++) {
       const f = frames[fi];
       const x0 = dir > 0 ? Math.max(0, Math.floor(b.x + b.r * 1.6)) : 0;
@@ -540,10 +566,11 @@ export class ShotDetector {
           if (ang > -0.2 && ang < 1.25) mask[k] = 1;
         }
       }
-      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null, sm, f.rgba && ref.rgba ? ref.rgba.data : null);
+      const comps = blobs(mask, W, H, x0, y0, f.luma, w, f.rgba ? f.rgba.data : null, sm, f.rgba && ref.rgba ? ref.rgba.data : null, this.cfg.noPreMotion ? null : preMotion(x0, x1, y0, y1, W, H));
       const list = [];
       for (const c of comps) {
         if (c.area < Math.PI * b.r * b.r * 0.22) continue;
+        if (c.premove > 0.35) continue; // ya se movía antes del golpe: no es la bola
         // lo que aparece es blanco (bola); una mano o un guante de color no. Solo si el cambio es intenso:
         // en una estela muy tenue el color es puro ruido
         if (c.chroma > 0.3 && c.mass / Math.max(1, c.area) > 22) continue;
@@ -681,6 +708,14 @@ export class ShotDetector {
     // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.
     const ballMass = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
     for (const d of detections) d.massRatio = d.mass ? d.mass / ballMass : 1;
+    // la bola no se vuelve el doble de brillante de un fotograma al siguiente: un punto POSTERIOR
+    // mucho más pesado que el anterior es otra cosa (alguien al fondo, una camiseta clara…)
+    // que se cruzó justo donde iba la bola. Se corta ahí. (El palo pegado a la bola es lo
+    // contrario: pesa el PRIMER punto, no los siguientes.)
+    for (let k = 1; k < detections.length; k++) {
+      const pm = detections[k - 1].massRatio, cm = detections[k].massRatio;
+      if (cm > 1.6 && cm > pm * 2) { detections.length = k; break; }
+    }
     const heavy = detections.filter((d) => d.massRatio > 1.8).length;
     // estela demasiado tenue (se ve < 30 % de la luz de la bola): su posición no es fiable
     const weak = detections.filter((d) => d.massRatio < 0.3).length;
@@ -867,7 +902,7 @@ function box3(src, W, H) {
 }
 
 // Componentes conexas con momentos (orientación), brillo y croma (blancura)
-function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef) {
+function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef, premove) {
   const lab = new Int32Array(W * H);
   const out = [];
   const stack = new Int32Array(W * H);
@@ -876,7 +911,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef) {
     if (!mask[i] || lab[i]) continue;
     label++;
     let sp = 0; stack[sp++] = i; lab[i] = label;
-    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0, sd = 0, cN = 0, cD = 0;
+    let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sl = 0, sc = 0, nc = 0, sd = 0, cN = 0, cD = 0, pm = 0;
     let minx = 1e9, maxx = -1, miny = 1e9, maxy = -1;
     while (sp) {
       const c = stack[--sp];
@@ -886,6 +921,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef) {
       const gi = (y + oy) * lw + x + ox;
       sl += luma[gi];
       if (dsum) sd += dsum[c];
+      if (premove && premove[c]) pm++;
       if (rgb && (n & 1)) {
         const j = gi * 4;
         if (rgbRef) {
@@ -908,7 +944,7 @@ function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef) {
     const tr = cxx + cyy, det = cxx * cyy - cxy * cxy;
     const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     out.push({
-      x: mx + ox, y: my + oy, area: n, luma: sl / n, chroma: rgbRef ? (cD ? cN / cD : 0) : nc ? sc / nc : 0, mass: sd,
+      x: mx + ox, y: my + oy, area: n, premove: pm / n, luma: sl / n, chroma: rgbRef ? (cD ? cN / cD : 0) : nc ? sc / nc : 0, mass: sd,
       minx: minx + ox, maxx: maxx + ox, miny: miny + oy, maxy: maxy + oy,
       major: Math.sqrt(Math.max(tr / 2 + disc, 0)) * 4, minor: Math.sqrt(Math.max(tr / 2 - disc, 0)) * 4,
       angle: 0.5 * Math.atan2(2 * cxy, cxx - cyy),

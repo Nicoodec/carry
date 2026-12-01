@@ -177,9 +177,12 @@ export class LaunchMonitor {
     this.pill = h('div', { class: 'pill glass search' }, h('span', { class: 'dot' }), h('span', {}, 'Cámara apagada'));
     this.meta = h('div', { class: 'lm-meta' }, '');
     this.levelEl = h('div', { class: 'level', title: 'Nivel' }, h('i'));
+    // marcador de la sesión: leídos / a repetir (de un vistazo se ve si se pierde algo)
+    this.tally = { ok: 0, bad: 0 };
+    this.tallyEl = h('div', { class: 'pill glass lm-tally' }, '0 leídos');
     const top = h('div', { class: 'lm-top' },
       h('button', { class: 'btn icon glass', onclick: () => this.exit() }, icon('back')),
-      this.pill, h('div', { class: 'sp' }), this.meta, this.levelEl,
+      this.pill, this.tallyEl, h('div', { class: 'sp' }), this.meta, this.levelEl,
       h('button', { class: 'btn glass small', onclick: () => this.openPreflight() }, 'Preparación'),
       h('button', { class: 'btn icon glass', onclick: () => this.openSettings() }, icon('gear')),
     );
@@ -379,6 +382,7 @@ export class LaunchMonitor {
     if (m && m.relocated) { if (this.tracker) this.tracker.detector.cooldownUntil = 0; return; }
     if (m && !m.ok && m.rejected && !m.fast && !m.loud) { this.setPill('search', 'Bola movida'); return; } // nada rápido y alguien junto a la bola: solo se movió
     if (!m || !m.ok) {
+      this.tally.bad++; this.updTally();
       this.setPill('', m?.reason || 'No se pudo leer el golpe');
       toast((m?.reason || 'Golpe no leído') + ' · no se ha guardado nada', 3200);
       say(m?.voice || 'No lo he leído. Repite el golpe.', { interrupt: true });
@@ -408,8 +412,10 @@ export class LaunchMonitor {
     setTimeout(() => { this.frozen = false; }, 2600);
   }
 
+  updTally() { const T = this.tally; this.tallyEl.textContent = `${T.ok} leído${T.ok === 1 ? '' : 's'}${T.bad ? ` · ${T.bad} a repetir` : ''}`; }
   registerMeasurement(m, source) {
     if (this.gate) this.gate.reset();
+    if (source === 'camera') { this.tally.ok++; this.updTally(); }
     if (this.club === 'PT') m.vla = Math.min(m.vla, 3);
     const shot = shotFromMeasurement({ ...m, hlaMeasured: Settings.data.estimateHLA }, this.club, { session: this.session, source });
     this.shots.push(shot);

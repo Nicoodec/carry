@@ -136,7 +136,7 @@ if (process.argv[1] && process.argv[1].endsWith('session.mjs')) {
     const cnt = {}; const errs = []; let fant = [];
     for (let s = 0; s < (+process.env.SEEDS || 3); s++) {
       const { out, plan } = session(c, 1000 + s * 31 + name.length, 8, { walker: !!process.env.WALK, ae: +process.env.AE || 0, verbose: !!process.env.V, trace: process.env.TR ? process.env.TR.split(',').map(Number) : null });
-      out.forEach((o, i) => { cnt[o.res] = (cnt[o.res] || 0) + 1; if (o.err != null) errs.push(o.err); if (process.env.V2 && o.res !== 'leído') console.log('   golpe', i, o.res, o.code || '', JSON.stringify({ gap: +plan[i].gap.toFixed(2), sh: +plan[i].shadow.toFixed(2), addr: +(plan[i].tTake - plan[i].place).toFixed(2) })); });
+      out.forEach((o, i) => { cnt[o.res] = (cnt[o.res] || 0) + 1; if (o.err != null) errs.push(o.err); if (process.env.V3 && o.err != null && o.err > 2) console.log('   ERR', i, o.err.toFixed(1) + '%', JSON.stringify({ sp: +plan[i].speed.toFixed(1), vla: +plan[i].vla.toFixed(1) })); if (process.env.V2 && o.res !== 'leído') console.log('   golpe', i, o.res, o.code || '', JSON.stringify({ gap: +plan[i].gap.toFixed(2), sh: +plan[i].shadow.toFixed(2), addr: +(plan[i].tTake - plan[i].place).toFixed(2) })); });
       fant = fant.concat(out.fantasmas || []);
       for (const k in cnt) tot[k] = tot[k];
     }

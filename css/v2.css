@@ -196,3 +196,7 @@
 .empty2 .e-ic svg { width: 24px; height: 24px; }
 .empty2 b { font-family: var(--display); font-size: 17px; }
 .empty2 p { margin: 0 0 8px; color: var(--dim); font-size: 13.5px; max-width: 300px; line-height: 1.45; }
+
+/* marcador de la sesión del launch monitor */
+.lm-tally { font-size: 12px; font-weight: 700; padding: 6px 10px; margin-left: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 420px) { .lm-tally { display: none; } }
