@@ -66,7 +66,7 @@ export class ShotDetector {
         if (this.cand && Math.hypot(b.x - this.cand.x, b.y - this.cand.y) < Math.max(1.5, b.r * 0.25)) {
           this.stableCount++;
           // promedio para refinar
-          this.cand = { x: this.cand.x * 0.7 + b.x * 0.3, y: this.cand.y * 0.7 + b.y * 0.3, r: this.cand.r * 0.7 + b.r * 0.3, luma: b.luma, contrast: b.contrast };
+          this.cand = { x: this.cand.x * 0.7 + b.x * 0.3, y: this.cand.y * 0.7 + b.y * 0.3, r: this.cand.r * 0.7 + b.r * 0.3, luma: b.luma, contrast: b.contrast, bg: b.bg, satFrac: (this.cand.satFrac ?? b.satFrac ?? 0) * 0.7 + (b.satFrac ?? 0) * 0.3 };
         } else { this.cand = b; this.stableCount = 0; }
         if (this.stableCount > 12) {
           this.ball = { ...this.cand };
@@ -86,9 +86,10 @@ export class ShotDetector {
       else {
         this.absentCount = 0;
         // mientras espera: seguir midiendo la bola y promediar (radio sub-píxel = escala mm/px más precisa)
-        if (pres > 0.85 && (this._refineN = (this._refineN || 0) + 1) % 3 === 0) {
+        // (desde 0,55: si el radio se fijó mal, la presencia sale baja y hay que poder corregirlo)
+        if (pres > 0.55 && (this._refineN = (this._refineN || 0) + 1) % 3 === 0) {
           const m = this.measureBall(frame, this.ball.x, this.ball.y, this.ball.r);
-          if (m && !m.attached && Math.abs(m.r - this.ball.r) < this.ball.r * 0.12 && Math.hypot(m.x - this.ball.x, m.y - this.ball.y) < this.ball.r * 0.3) {
+          if (m && !m.attached && pres > 0.85 && Math.abs(m.r - this.ball.r) < this.ball.r * 0.12 && Math.hypot(m.x - this.ball.x, m.y - this.ball.y) < this.ball.r * 0.3) {
             const k = 0.08;
             this.ball.r += (m.r - this.ball.r) * k;
             this.ball.x += (m.x - this.ball.x) * k; this.ball.y += (m.y - this.ball.y) * k;
@@ -429,8 +430,9 @@ export class ShotDetector {
     // si no el radio sale grande y la velocidad baja
     const meanA = (a) => a.reduce((s2, x) => s2 + x, 0) / a.length;
     let out;
-    if (nUp >= 3 && nDn > nUp * 1.18) out = { x: sxUp / nUp, y: cy, r: Math.sqrt((2 * nUp) / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak, attached: true };
-    else out = { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak };
+    const satFrac = inner.filter((v) => v >= 250).length / inner.length; // parte de la bola quemada (a 255)
+    if (nUp >= 3 && nDn > nUp * 1.18) out = { x: sxUp / nUp, y: cy, r: Math.sqrt((2 * nUp) / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak, satFrac, attached: true };
+    else out = { x: sx / n, y: sy / n, r: Math.sqrt(n / Math.PI), contrast: meanA(inner) - meanA(ring), bg, peak, satFrac };
     // borde sub-píxel + ajuste de círculo (ignora abajo: tee, sombra, hierba). Es la escala mm/px:
     // un 1 % de radio es un 1 % de velocidad
     if (!this.cfg.noEdgeFit) {
@@ -505,6 +507,7 @@ export class ShotDetector {
   }
 
   analyzeOnce(opts = {}) {
+    this.satFix = null;
     const b = this.ball;
     const pre = this.pre;
     if (!pre || pre.length < 1) return null;
@@ -685,11 +688,14 @@ export class ShotDetector {
         // longitud de la estela (desenfoque): var = ℓ²/12 + D²/16 a lo largo del eje
         const varAx = (pick.major / 4) ** 2;
         const streak = Math.sqrt(Math.max(0, 12 * (varAx - (D * D) / 16)));
-        detections.push({ x: pick.x, y: pick.y, t: pick.t, minor: pick.minor, major: pick.major, angle: pick.angle, fi, streak, mass: pick.mass, chroma: pick.chroma });
+        // fondo que tiene detrás la bola en ese punto (en la imagen de antes del golpe)
+        let bgS = 0, bgN = 0;
+        for (let yy = Math.max(0, pick.miny | 0); yy <= Math.min(h - 1, pick.maxy | 0); yy += 2) for (let xx = Math.max(0, pick.minx | 0); xx <= Math.min(w - 1, pick.maxx | 0); xx += 2) { bgS += ref.luma[yy * w + xx]; bgN++; }
+        detections.push({ x: pick.x, y: pick.y, t: pick.t, minor: pick.minor, major: pick.major, angle: pick.angle, fi, streak, mass: pick.mass, chroma: pick.chroma, bgF: bgN ? bgS / bgN : null });
         prev2 = prev; prev = pick;
       }
     }
-    const mmPerPx = BALL_R_MM / b.r;
+    let mmPerPx = BALL_R_MM / b.r;
     // ¿Bola recolocada a mano? (aparece quieta en otro sitio)
     if (detections.length <= 1) {
       const last = frames[frames.length - 1];
@@ -737,6 +743,11 @@ export class ShotDetector {
     // ¿bola o cabeza del palo? Una estela conserva la "masa de luz" de la bola quieta (≈ π r² · contraste)
     // aunque sea larga; la cabeza del palo tiene 2–4 veces más. Si la mayoría pesa como un palo, es el palo.
     const ballMass = Math.PI * b.r * b.r * Math.max(20, b.contrast || 60);
+    // bola quemada (blanca a pleno sol, saturada a 255): quieta parece menos brillante de lo
+    // que es, y en vuelo (ya sin saturar) "pesa" más. Entonces el peso se exige menos y
+    // deciden la velocidad y el orden (la bola va delante y más rápida que el palo)
+    const sat = !this.cfg.noSat && (b.luma ?? b.peak ?? 0) >= 247 && (b.satFrac ?? 0) >= 0.5;
+    const HV = sat ? 2.7 : 1.8, HV2 = sat ? 2.5 : 1.6;
     for (const d of detections) d.massRatio = d.mass ? d.mass / ballMass : 1;
     // la bola no se vuelve el doble de brillante de un fotograma al siguiente: un punto POSTERIOR
     // mucho más pesado que el anterior es otra cosa (alguien al fondo, una camiseta clara…)
@@ -744,9 +755,25 @@ export class ShotDetector {
     // contrario: pesa el PRIMER punto, no los siguientes.)
     for (let k = 1; k < detections.length; k++) {
       const pm = detections[k - 1].massRatio, cm = detections[k].massRatio;
-      if (cm > 1.6 && cm > pm * 2) { detections.length = k; break; }
+      if (cm > HV2 && cm > pm * 2) { detections.length = k; break; }
     }
-    const heavy = detections.filter((d) => d.massRatio > 1.8).length;
+    // bola quemada: el borde de una bola saturada parece más grande (los píxeles medio
+    // cubiertos también llegan a 255) → radio inflado → velocidad baja. La estela en vuelo,
+    // ya sin saturar, dice cuánto más brillante es de verdad (k); un borde gaussiano da el
+    // desplazamiento: d = σ·(−Φ⁻¹(1/2k)). Solo si la saturación es clara.
+    if (sat && !this.cfg.noSatFix) {
+      // brillo real de la bola en vuelo = luz de la estela por área + el fondo que tapa;
+      // en reposo = contraste + fondo de alrededor (saturado). k = cociente de los dos
+      const cRest = Math.max(20, b.contrast || 60), bgRest = b.bg ?? b.out0 ?? 0;
+      const ms = detections.slice(detections.length > 1 ? 1 : 0).filter((d) => d.massRatio > 0.6 && d.massRatio < 2.6 && d.bgF != null)
+        .map((d) => (d.massRatio * cRest + d.bgF) / (cRest + bgRest)).sort((p2, q2) => p2 - q2);
+      const kEst = ms.length ? ms[ms.length >> 1] : 0;
+      if (kEst >= 1.25) {
+        const dpx = Math.min(0.4, b.r * 0.06, 1.09 * -invPhi(0.5 / kEst));
+        if (dpx > 0) { mmPerPx = BALL_R_MM / (b.r - dpx); this.satFix = { k: kEst, dpx }; }
+      }
+    }
+    const heavy = detections.filter((d) => d.massRatio > HV).length;
     // estela demasiado tenue (se ve < 30 % de la luz de la bola): su posición no es fiable
     const weak = detections.filter((d) => d.massRatio < 0.3).length;
     if (weak * 2 >= detections.length) return reject('weak', 'La bola se veía demasiado tenue para medirla bien', 'La bola casi no se ve. Necesito más luz. Repite el golpe.');
@@ -761,7 +788,7 @@ export class ShotDetector {
     }
     // dos puntos, el último pesado y sin velocidad del palo para comparar: puede ser el palo
     // persiguiendo a una bola que ya salió de la imagen. No se puede saber: repetir
-    if (detections.length === 2 && !clubSpeedPx && detections[1].massRatio > 1.6) return reject('club', 'No se distingue la bola del palo', 'He visto el palo, pero no la bola. Repite el golpe.');
+    if (detections.length === 2 && !clubSpeedPx && detections[1].massRatio > HV2) return reject('club', 'No se distingue la bola del palo', 'He visto el palo, pero no la bola. Repite el golpe.');
     if (heavy * 2 > detections.length && !outrunsClub) return reject('club', 'Vi el palo, no la bola (poca luz: la estela de la bola casi no se ve)', 'He visto el palo, pero no la bola. Necesito más luz. Repite el golpe.');
     // bola + palo pegados en un mismo punto (justo tras el impacto): la bola es la parte DELANTERA.
     // Se recoloca ese punto con su borde delantero y la longitud de estela de los puntos limpios.
@@ -879,7 +906,7 @@ export class ShotDetector {
     // con pocos fotogramas por segundo la lectura es menos fiable
     if (fps < 40) conf = Math.max(0.15, conf - 0.25);
     if (conf < 0.5) return reject('lowconf', 'Lectura dudosa: descartada', 'Lectura dudosa. La descarto. Repite el golpe.');
-    return { ok: true, pre: this.pre, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, refFrame: ref, frames: this.post };
+    return { ok: true, pre: this.pre, ballSpeed, vla, hla, confidence: conf, detections, ball: b, mmPerPx, fps, t0, satFix: this.satFix, refFrame: ref, frames: this.post };
   }
 }
 
@@ -941,6 +968,21 @@ function box3(src, W, H) {
 }
 
 // Componentes conexas con momentos (orientación), brillo y croma (blancura)
+// Inversa de la normal estándar (aproximación de Acklam, error < 1e-4 en lo que se usa)
+function invPhi(p) {
+  p = Math.min(0.999, Math.max(0.001, p));
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const pl = 0.02425;
+  let q, r;
+  if (p < pl) { q = Math.sqrt(-2 * Math.log(p)); return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+  if (p > 1 - pl) { q = Math.sqrt(-2 * Math.log(1 - p)); return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+  q = p - 0.5; r = q * q;
+  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
 function blobs(mask, W, H, ox, oy, luma, lw, rgb, dsum, rgbRef, premove) {
   const lab = new Int32Array(W * H);
   const out = [];

@@ -17,7 +17,7 @@ export function session(cond, seed, nShots = 10, opts = {}) {
   const sc = makeScene(seed, cond);
   sc.fastNoise = true;
   const b = sc.ball;
-  const det = new ShotDetector({ targetDir: (opts.mirror ? 'left' : 'right') === (opts.wrongDir ? 'left' : 'right') ? 'right' : 'left', noExpComp: !!process.env.NOCOMP });
+  const det = new ShotDetector({ targetDir: (opts.mirror ? 'left' : 'right') === (opts.wrongDir ? 'left' : 'right') ? 'right' : 'left', noExpComp: !!process.env.NOCOMP, noSat: !!process.env.NOSAT, noSatFix: !!process.env.NOSATFIX });
   if (opts.zone !== false) { const R = cond.ballR; const bx = opts.mirror ? W - 1 - b.x : b.x; det.cfg.hitZone = { x0: bx - R * 6, x1: bx + R * 6, y0: b.y - R * 4, y1: b.y + R * 3 }; det.cfg.expR = R; }
   const T = { detector: det, canvas: { width: W, height: H } };
   const A = new ArmWatcher(T);
@@ -146,6 +146,8 @@ if (process.argv[1] && process.argv[1].endsWith('session.mjs')) {
       muylejos: { light: 1.0, noise: 4, exposure: 1 / 800, fps: 60, ballR: 4 },
       '120fps': { light: 1.1, noise: 5, exposure: 1 / 1000, fps: 120, ballR: 7 },
       '120lejos': { light: 1.1, noise: 5, exposure: 1 / 1000, fps: 120, ballR: 5 },
+      quemada: { light: 1.25, noise: 3, exposure: 1 / 500, fps: 60, ballR: 8, ballGain: 1.9 },
+      quemada120: { light: 1.25, noise: 3, exposure: 1 / 1000, fps: 120, ballR: 7, ballGain: 1.9 },
     });
   }
   const only = process.env.ONLY;

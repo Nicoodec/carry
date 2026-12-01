@@ -1,5 +1,5 @@
 // CARRY · service worker: funciona sin conexión tras la primera carga
-const CACHE = 'carry-v24';
+const CACHE = 'carry-v25';
 const CORE = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/v2.css',
   './js/app.js', './js/util.js', './js/physics.js', './js/clubs.js', './js/course.js', './js/render3d.js',

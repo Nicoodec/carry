@@ -52,12 +52,12 @@ export const Recorder = {
         id: Date.now(), ts: new Date().toISOString(),
         cam: tracker.camLabelRaw || '', config: tracker.config || '', fps: tracker.fpsMeas || 0,
         w: frames[0].w, h: frames[0].h,
-        ball: { x: b.x, y: b.y, r: b.r, contrast: b.contrast, bg: b.bg, peak: b.peak },
+        ball: { x: b.x, y: b.y, r: b.r, contrast: b.contrast, bg: b.bg, peak: b.peak ?? b.luma, samples: b.samples },
         cfg: { targetDir: d.cfg.targetDir, expR: d.cfg.expR, hitZoneN: d.cfg.hitZoneN || null, hfov: d.cfg.hfov },
         frames: frames.map((f) => ({ t: f.t, pres: f.pres ?? null, post: (m.frames || d.post || []).includes(f) })),
         result: m.ok
-          ? { ok: true, ballSpeed: m.ballSpeed, vla: m.vla, conf: m.confidence, det: (m.detections || []).map((q) => ({ x: q.x, y: q.y, t: q.t, fi: q.fi })) }
-          : { ok: false, code: m.code || '', reason: m.reason || '', det: (m.detections || []).map((q) => ({ x: q.x, y: q.y, t: q.t, fi: q.fi })) },
+          ? { ok: true, ballSpeed: m.ballSpeed, vla: m.vla, conf: m.confidence, satFix: m.satFix || null, mmPerPx: m.mmPerPx, det: (m.detections || []).map((q) => ({ x: q.x, y: q.y, t: q.t, fi: q.fi, m: q.massRatio, minor: q.minor, major: q.major })) }
+          : { ok: false, code: m.code || '', reason: m.reason || '', det: (m.detections || []).map((q) => ({ x: q.x, y: q.y, t: q.t, fi: q.fi, m: q.massRatio })) },
       };
       await tx('readwrite', (s) => s.put({ id: meta.id, meta, blobs }));
       // quedarse con los últimos MAX

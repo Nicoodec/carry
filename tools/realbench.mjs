@@ -61,7 +61,7 @@ function drawBall(buf, x, y, R, light, blurDx = 0, blurDy = 0, alpha = 1) {
     const X = x0 + xx, Y = y0 + yy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
     const i = (Y * W + X) * 3;
     const sh = shadeAcc[yy * cw + xx] / Math.max(cover[yy * cw + xx], 1e-6);
-    const v = 245 * sh * Math.min(1.15, light);
+    const v = 245 * sh * (light > 1.3 ? light : Math.min(1.15, light)); // >1,3: bola sobreexpuesta (se satura)
     buf[i] = buf[i] * (1 - c) + v * c; buf[i + 1] = buf[i + 1] * (1 - c) + v * c; buf[i + 2] = buf[i + 2] * (1 - c) + (v * 0.97) * c;
   }
 }
@@ -122,7 +122,7 @@ export function renderFrame(scene, st, t) {
     }
   }
   // bola
-  if (st.ball) drawBall(buf, st.ball.x, st.ball.y, b.r, light, st.ball.bx || 0, st.ball.by || 0);
+  if (st.ball) drawBall(buf, st.ball.x, st.ball.y, b.r, light * (cond.ballGain || 1), st.ball.bx || 0, st.ball.by || 0);
   // mano (color piel) moviendo la bola
   if (st.hand) {
     const R = b.r * 3;
